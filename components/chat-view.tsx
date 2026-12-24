@@ -1,25 +1,27 @@
 "use client";
 
 import { useAction, useMutation, useQuery } from "convex/react";
-import { AlertTriangle, ArrowDown, MessageSquare, RotateCcw, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, Menu, MessageSquare, Plus, RotateCcw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { messageOf } from "@/lib/errors";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ChatMessage } from "./chat-message";
 import { Composer } from "./composer";
-import { OrbitMark } from "./orbit-mark";
+import { OrbitAvatar } from "./orbit-mark";
 import { useThread } from "./thread-provider";
 import { Welcome } from "./welcome";
-import { WorkspaceHeader } from "./workspace-header";
+import { ConversationList } from "./conversation-list";
+import { PageHeader } from "./page-header";
+import { Card } from "./ui/card";
+import { Modal } from "./ui/modal";
 
 function TypingBubble({ activity }: { activity?: string }) {
   return (
     <div className="flex animate-fade-up gap-3">
-      <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full border border-line bg-panel-2">
-        <OrbitMark className="size-4" />
-      </div>
+      <OrbitAvatar className="mt-0.5 size-8" />
       <div className="flex flex-col gap-1.5">
         <span className="text-[13px] font-medium text-text">Orbit</span>
         <div className="flex w-fit items-center gap-1.5 rounded-xl rounded-tl-sm border border-line bg-panel-2 px-3.5 py-3">
@@ -27,7 +29,7 @@ function TypingBubble({ activity }: { activity?: string }) {
           <span className="typing-dot size-1.5 rounded-full bg-amber" />
           <span className="typing-dot size-1.5 rounded-full bg-amber" />
         </div>
-        <span className="max-w-[300px] truncate font-mono text-[10px] text-faint">
+        <span className="max-w-[300px] truncate text-xs text-faint">
           {activity ?? "working"}
         </span>
       </div>
@@ -37,7 +39,7 @@ function TypingBubble({ activity }: { activity?: string }) {
 
 function ChatSkeleton() {
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col" aria-busy="true">
       <div className="flex h-14 items-center border-b border-line px-4">
         <div className="h-3 w-40 animate-pulse rounded bg-hover" />
       </div>
@@ -57,11 +59,11 @@ function ChatSkeleton() {
   );
 }
 
-export function ChatView() {
-  const { threadId, sessionId, ready, error: bootError, newThread } = useThread();
+function ChatView({ onOpenList }: { onOpenList: () => void }) {
+  const { threadId, error: bootError, newThread, openLatest, takePrompt } = useThread();
   const view = useQuery(
     api.chat.getThread,
-    threadId && sessionId ? { threadId, sessionId } : "skip",
+    threadId ? { threadId } : "skip",
   );
   const sendMessage = useAction(api.orchestrator.sendMessage);
   const editMessage = useAction(api.orchestrator.editMessage);
@@ -114,81 +116,66 @@ export function ChatView() {
 
   const send = useCallback(
     async (text: string) => {
-      if (!threadId || !sessionId) return false;
+      if (!threadId) return false;
       setSending(true);
       setSendError(null);
       try {
         if (editing) {
-          await editMessage({ messageId: editing.messageId, text, sessionId });
+          await editMessage({ messageId: editing.messageId, text });
           setEditing(null);
         } else {
-          await sendMessage({ threadId, text, sessionId });
+          await sendMessage({ threadId, text });
         }
         setAtBottom(true);
         return true;
       } catch (cause) {
         setSendError(
-          cause instanceof Error ? cause.message : "Orbit couldn't start that request.",
+          messageOf(cause, "Orbit couldn't start that request."),
         );
         return false;
       } finally {
         setSending(false);
       }
     },
-    [editMessage, editing, sendMessage, sessionId, threadId],
+    [editMessage, editing, sendMessage, threadId],
   );
 
   const cancel = useCallback(async () => {
     const runId = latest?.run.id;
-    if (!runId || !sessionId) return;
+    if (!runId) return;
     setSendError(null);
     try {
-      await cancelRun({ runId: runId as Id<"agentRuns">, sessionId });
+      await cancelRun({ runId: runId as Id<"agentRuns"> });
     } catch (cause) {
-      setSendError(cause instanceof Error ? cause.message : "Orbit couldn't stop that run.");
+      setSendError(messageOf(cause, "Orbit couldn't stop that run."));
     }
-  }, [cancelRun, latest?.run.id, sessionId]);
+  }, [cancelRun, latest?.run.id]);
 
   const retry = useCallback(async () => {
-    if (!lastUserMessage || !sessionId) return;
+    if (!lastUserMessage) return;
     setSending(true);
     setSendError(null);
     try {
-      await regenerate({ messageId: lastUserMessage._id, sessionId });
+      await regenerate({ messageId: lastUserMessage._id });
     } catch (cause) {
-      setSendError(cause instanceof Error ? cause.message : "Orbit couldn't retry that request.");
+      setSendError(messageOf(cause, "Orbit couldn't retry that request."));
     } finally {
       setSending(false);
     }
-  }, [lastUserMessage, regenerate, sessionId]);
-
-  const regenerateAnswer = useCallback(async () => {
-    if (!lastUserMessage || !sessionId) return;
-    setSending(true);
-    setSendError(null);
-    try {
-      await regenerate({ messageId: lastUserMessage._id, sessionId });
-    } catch (cause) {
-      setSendError(cause instanceof Error ? cause.message : "Orbit couldn't regenerate that answer.");
-    } finally {
-      setSending(false);
-    }
-  }, [lastUserMessage, regenerate, sessionId]);
+  }, [lastUserMessage, regenerate]);
 
   const feedback = useCallback(
     async (messageId: Id<"messages">, value: "up" | "down", current?: "up" | "down") => {
-      if (!sessionId) return;
       try {
         await setFeedback({
           messageId,
-          sessionId,
           value: current === value ? "none" : value,
         });
       } catch (cause) {
-        setSendError(cause instanceof Error ? cause.message : "Couldn't save that feedback.");
+        setSendError(messageOf(cause, "Couldn't save that feedback."));
       }
     },
-    [sessionId, setFeedback],
+    [setFeedback],
   );
 
   const requestEdit = useCallback(
@@ -201,6 +188,10 @@ export function ChatView() {
     [messages],
   );
 
+  useEffect(() => {
+    if (!threadId) void openLatest();
+  }, [openLatest, threadId]);
+
   // Only follow the conversation while the reader is already at the end. The
   // scroll is instant on purpose: an animated scroll emits intermediate scroll
   // events, which would be mistaken for the reader moving away.
@@ -209,21 +200,23 @@ export function ChatView() {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
   }, [atBottom, messages.length, latest?.run.status, lastMessage?.content.length]);
 
-  if (!ready || !sessionId) return <ChatSkeleton />;
+  // Anything asked from another screen starts here, once its conversation loads.
+  const viewId = view?.thread._id;
+  useEffect(() => {
+    if (!viewId) return;
+    const prompt = takePrompt(viewId);
+    if (prompt) void send(prompt);
+  }, [send, takePrompt, viewId]);
 
   if (bootError) {
     return (
-      <div className="flex flex-1 items-center justify-center p-8">
-        <div className="elevated max-w-md rounded-2xl p-7 text-center">
-          <AlertTriangle className="mx-auto size-6 text-rose" />
-          <h2 className="mt-3 text-[15px] font-semibold text-text">
-            The workspace couldn&apos;t start
-          </h2>
-          <p className="mt-2 text-[13px] leading-relaxed text-muted">{bootError}</p>
-          <p className="mt-4 rounded-lg border border-line bg-inset p-3 font-mono text-[11.5px] text-faint">
-            npx convex dev
-          </p>
-        </div>
+      <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center">
+        <p role="alert" className="text-sm text-rose">
+          {bootError}
+        </p>
+        <Button variant="primary" onClick={() => void openLatest()}>
+          Try again
+        </Button>
       </div>
     );
   }
@@ -234,7 +227,7 @@ export function ChatView() {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3">
         <MessageSquare className="size-6 text-faint" />
-        <p className="text-[13.5px] text-muted">This conversation no longer exists.</p>
+        <p className="text-sm text-muted">This conversation no longer exists.</p>
         <Button variant="secondary" size="sm" onClick={() => void newThread()}>
           Start a new conversation
         </Button>
@@ -243,12 +236,23 @@ export function ChatView() {
   }
 
   return (
-    <div className="flex h-[calc(100dvh-4rem)] min-h-0 flex-col lg:h-dvh">
-      <WorkspaceHeader
-        title={view.thread.title}
-        provider={latest?.run.provider ?? "rules"}
-        awaiting={view.pendingApprovals.length}
-      />
+    <div className="flex min-h-0 flex-1 flex-col">
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-5">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="lg:hidden"
+          onClick={onOpenList}
+          aria-label="Open conversations"
+        >
+          <Menu className="size-4.5" />
+        </Button>
+        <h2 className="min-w-0 flex-1 truncate text-[15px] font-medium">{view.thread.title}</h2>
+        <Button variant="outline" size="sm" onClick={() => void newThread()}>
+          <Plus className="size-4" />
+          New chat
+        </Button>
+      </header>
 
       <div
         ref={scrollRef}
@@ -283,7 +287,7 @@ export function ChatView() {
                     : undefined
                 }
                 onRegenerate={
-                  message.role === "assistant" && isLastAssistant ? () => void regenerateAnswer() : undefined
+                  message.role === "assistant" && isLastAssistant ? () => void retry() : undefined
                 }
                 onEdit={
                   message.role === "user" ? () => requestEdit(message._id, message.content) : undefined
@@ -310,26 +314,15 @@ export function ChatView() {
                 <AlertTriangle className="mt-0.5 size-4 shrink-0 text-rose" />
                 <div className="min-w-0 flex-1">
                   <p className="text-[13px] font-medium text-text">That request stopped</p>
-                  {/* The actionable explanation is the assistant message above;
-                      the raw provider text stays in the trace, not the thread. Only name
-                      steps when there were some — a run that died on its first planner
-                      call has no tool steps and must not send the reader looking. */}
-                  <p className="mt-1 text-[12.5px] leading-relaxed text-muted">
-                    {latest.executions.length === 0
-                      ? "The message above explains why. No tool step ran — the run stopped before the planner chose one — so the trace holds the failure code and the provider's own response."
-                      : `The message above explains why. The trace has the failure code and the ${
-                          latest.executions.length
-                        } step${latest.executions.length === 1 ? "" : "s"} that ran.`}
+                                    <p className="mt-1 text-[13px] leading-relaxed text-muted">
+                    The message above explains why. Nothing was sent.
                   </p>
-                  {latest.run.errorCode && (
-                    <p className="mt-1 font-mono text-[10px] text-faint">{latest.run.errorCode}</p>
-                  )}
                 </div>
                 <button
                   type="button"
                   onClick={() => void retry()}
                   disabled={sending}
-                  className="flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[12px] text-text transition hover:border-amber/40 disabled:opacity-50"
+                  className="flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[13px] text-text transition hover:border-amber/40 disabled:opacity-50"
                 >
                   <RotateCcw className="size-3.5" />
                   Retry
@@ -356,12 +349,12 @@ export function ChatView() {
         )}
       </div>
 
-      <div className="shrink-0 border-t border-line bg-canvas/90 backdrop-blur-xl">
+      <div className="shrink-0 border-t border-line rounded-b-3xl">
         <div className="mx-auto w-full max-w-[46rem] px-4 pt-3 pb-3 sm:px-6 sm:pb-4">
           {sendError && (
             <div className="mb-2.5 flex items-start gap-2 rounded-lg border border-rose/25 bg-rose/[0.07] px-3 py-2">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-rose" />
-              <p className="flex-1 text-[12.5px] leading-relaxed text-rose">{sendError}</p>
+              <p className="flex-1 text-[13px] leading-relaxed text-rose">{sendError}</p>
               <button
                 type="button"
                 onClick={() => setSendError(null)}
@@ -376,8 +369,8 @@ export function ChatView() {
           {pending && (
             <div className="mb-2.5 flex items-center gap-2 rounded-lg border border-amber/30 bg-amber/[0.07] px-3 py-2">
               <span className="size-1.5 animate-pulse-soft rounded-full bg-amber" />
-              <p className="text-[12px] text-amber">
-                One action is waiting for your approval above.
+              <p className="text-[13px] text-amber">
+                Orbit is waiting for your approval above.
               </p>
             </div>
           )}
@@ -396,7 +389,7 @@ export function ChatView() {
           <div className="mt-2.5 flex items-center justify-between gap-4">
             <span
               className={cn(
-                "flex shrink-0 items-center gap-1.5 font-mono text-[10px] tracking-wider",
+                "flex shrink-0 items-center gap-1.5 text-xs tracking-wider",
                 running ? "text-amber" : "text-faint",
               )}
             >
@@ -407,48 +400,60 @@ export function ChatView() {
                   running ? "animate-pulse-soft bg-amber" : "bg-mint",
                 )}
               />
-              {running ? "EXECUTING" : "READY"}
+              {running ? "Working" : "Ready"}
             </span>
-            <p className="text-right text-[11px] leading-snug text-faint">
-              Orbit runs read-only tools automatically. Sending email needs your approval.
+            <p className="text-right text-xs leading-snug text-faint">
+              Orbit never sends email without your approval.
             </p>
           </div>
         </div>
       </div>
 
       {pendingEdit && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-4 sm:items-center">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Edit message"
-            className="elevated w-full max-w-sm rounded-2xl p-5"
-          >
-            <h2 className="text-[15px] font-semibold text-text">Edit this message?</h2>
-            <p className="mt-1.5 text-[13px] leading-relaxed text-muted">
-              Sending the edit replaces your message and discards the{" "}
-              {pendingEdit.discarded === 1 ? "reply" : `${pendingEdit.discarded} replies`} after it.
-              This can&apos;t be undone.
-            </p>
-            <div className="mt-4 flex gap-2">
-              <Button
-                variant="primary"
-                size="sm"
-                className="flex-1"
-                onClick={() => {
-                  setEditing({ messageId: pendingEdit.messageId, text: pendingEdit.text });
-                  setPendingEdit(null);
-                }}
-              >
-                Continue
-              </Button>
-              <Button variant="ghost" size="sm" className="flex-1" onClick={() => setPendingEdit(null)}>
-                Cancel
-              </Button>
-            </div>
+        <Modal title="Edit this message?" onClose={() => setPendingEdit(null)}>
+          <p className="text-sm text-muted">
+            Sending the edit replaces your message and removes{" "}
+            {pendingEdit.discarded === 1 ? "the reply" : `the ${pendingEdit.discarded} messages`}{" "}
+            after it. This can&apos;t be undone.
+          </p>
+          <div className="mt-5 flex justify-end gap-2">
+            <Button onClick={() => setPendingEdit(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setEditing({ messageId: pendingEdit.messageId, text: pendingEdit.text });
+                setPendingEdit(null);
+              }}
+            >
+              Edit message
+            </Button>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
+  );
+}
+
+export function ChatPage() {
+  const [listOpen, setListOpen] = useState(false);
+  return (
+    <>
+      <PageHeader kicker="Your assistant" title="Chat" />
+      <div className="flex h-[calc(100dvh-13.5rem)] min-h-96 gap-3 lg:h-auto lg:min-h-0 lg:flex-1">
+        <Card className="hidden w-72 shrink-0 flex-col p-0 lg:flex">
+          <ConversationList />
+        </Card>
+        <Card className="flex flex-1 flex-col p-0">
+          <ChatView onOpenList={() => setListOpen(true)} />
+        </Card>
+      </div>
+      {listOpen && (
+        <Modal title="Conversations" onClose={() => setListOpen(false)}>
+          <div className="-mx-3 -mb-3 flex h-[60dvh] flex-col">
+            <ConversationList onNavigate={() => setListOpen(false)} />
+          </div>
+        </Modal>
+      )}
+    </>
   );
 }

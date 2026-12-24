@@ -70,9 +70,12 @@ function firstName(fullName: string): string {
  * Keep the sentence and drop the frames: the trace should never show internals.
  */
 function cleanErrorMessage(error: unknown, fallback: string): string {
+  // A ConvexError carries the sentence written for the user in `data`.
+  const data = (error as { data?: unknown } | null)?.data;
+  if (typeof data === "string") return data;
   const raw = error instanceof Error ? error.message : String(error ?? "");
   const sentence = raw.split(/\s+\bat\s+/)[0]?.trim() ?? "";
-  return sentence.replace(/^uncaught error:\s*/i, "").trim() || fallback;
+  return sentence.replace(/^uncaught (convex)?error:\s*/i, "").trim() || fallback;
 }
 
 /** Resolve the draft a send targets; a lookup failure must not crash the run. */
@@ -103,8 +106,9 @@ function upcomingLabel(ts: number, now: number): string {
   return `in ${Math.round(hours / 24)}d`;
 }
 
-export function formatEventTime(ts: number): string {
+export function formatEventTime(ts: number, timeZone?: string): string {
   return new Intl.DateTimeFormat("en-US", {
+    ...(timeZone ? { timeZone } : {}),
     weekday: "short",
     month: "short",
     day: "numeric",
@@ -135,6 +139,8 @@ async function resolveThread(
 }
 
 function overlaps(a: CalendarEvent, b: CalendarEvent): boolean {
+  // An all-day entry is a note about the day, not a booked slot.
+  if (a.allDay || b.allDay) return false;
   return a.start < b.end && b.start < a.end;
 }
 
@@ -243,7 +249,7 @@ const definitions: AnyTool[] = [
       const subject = thread.subject.toLowerCase().startsWith("re:")
         ? thread.subject
         : `Re: ${thread.subject}`;
-      const body = `Hi ${firstName(thread.from)},\n\n${paragraph}\n\nBest,\nAlex`;
+      const body = `Hi ${firstName(thread.from)},\n\n${paragraph}\n\nBest,\n${ctx.userName?.trim() || "Me"}`;
       const draft = await ctx.port.createDraft({
         threadId: thread.id,
         subject,
@@ -277,7 +283,7 @@ const definitions: AnyTool[] = [
       const thread = await ctx.port.getMailThread(draft.threadId);
       return {
         title: `Send reply to ${thread?.from ?? "recipient"}`,
-        detail: `${draft.subject}\n\n${draft.body}`,
+        detail: `To: ${draft.to}\nSubject: ${draft.subject}\n\n${draft.body}`,
       };
     },
     run: async (args, ctx) => {
@@ -335,7 +341,7 @@ const definitions: AnyTool[] = [
       }
       const lines = events.map(
         (e) =>
-          `- **${e.title}** — ${formatEventTime(e.start)} (${upcomingLabel(
+          `- **${e.title}** — ${formatEventTime(e.start, ctx.timeZone)} (${upcomingLabel(
             e.start,
             ctx.now,
           )})${e.location ? ` · ${e.location}` : ""}`,
@@ -360,7 +366,7 @@ const definitions: AnyTool[] = [
       let event = args.eventId ? await ctx.port.getEvent(args.eventId) : null;
       if (!event) {
         const upcoming = await ctx.port.listEvents({ days: 7, now: ctx.now });
-        event = upcoming.find((e) => e.end >= ctx.now) ?? upcoming[0] ?? null;
+        event = upcoming.find((e) => !e.allDay && e.end >= ctx.now) ?? upcoming[0] ?? null;
       }
       if (!event) {
         return {
@@ -369,10 +375,11 @@ const definitions: AnyTool[] = [
           summary: "I couldn't find an upcoming meeting to prepare for.",
         };
       }
-      const related = await ctx.port.searchMail({
-        query: firstName(event.attendees[0]?.name ?? ""),
-        limit: 2,
-      });
+      const contact = event.attendees[0];
+      // With nobody to look up, an empty search would return unrelated mail.
+      const related = contact
+        ? await ctx.port.searchMail({ query: contact.email || firstName(contact.name), limit: 2 })
+        : [];
       const followUps = await ctx.port.listFollowUps();
       const relevantTasks = followUps.filter(
         (t) => t.status === "open" && (t.source === event?.title || !t.source),
@@ -393,10 +400,10 @@ const definitions: AnyTool[] = [
       // produces real headings, paragraphs, and lists instead of one run-on
       // paragraph.
       const brief = [
-        `# ${event.title}\n\n${formatEventTime(event.start)} · ${event.location || "No location"}`,
+        `# ${event.title}\n\n${formatEventTime(event.start, ctx.timeZone)} · ${event.location || "No location"}`,
         `**Attendees:** ${
           event.attendees.map((a) => a.name).join(", ") || "None listed"
-        }\n\n**Why it matters:** ${event.description}`,
+        }${event.description ? `\n\n**Why it matters:** ${event.description}` : ""}`,
         `**Suggested agenda:**\n\n${agenda.map((a) => `- ${a}`).join("\n")}`,
         `**From email:**\n\n${emailContext.join("\n")}`,
         ...(relevantTasks.length
@@ -435,7 +442,7 @@ const definitions: AnyTool[] = [
         };
       }
       const lines = conflicts.map(
-        (c) => `- **${c.a.title}** overlaps **${c.b.title}** on ${formatEventTime(c.a.start)}`,
+        (c) => `- **${c.a.title}** overlaps **${c.b.title}** on ${formatEventTime(c.a.start, ctx.timeZone)}`,
       );
       return {
         ok: true,
@@ -462,7 +469,7 @@ const definitions: AnyTool[] = [
       });
       return {
         ok: true,
-        summary: `Added follow-up **${task.title}**${task.dueAt ? ` — due ${formatEventTime(task.dueAt)}` : ""}.`,
+        summary: `Added follow-up **${task.title}**${task.dueAt ? ` — due ${formatEventTime(task.dueAt, ctx.timeZone)}` : ""}.`,
         data: { task },
       };
     },
@@ -486,13 +493,17 @@ const definitions: AnyTool[] = [
         summary: `**${open.length} open follow-up${
           open.length === 1 ? "" : "s"
         }:**\n\n${open
-          .map((t) => `- ${t.title}${t.dueAt ? ` — due ${formatEventTime(t.dueAt)}` : ""}`)
+          .map((t) => `- ${t.title}${t.dueAt ? ` — due ${formatEventTime(t.dueAt, ctx.timeZone)}` : ""}`)
           .join("\n")}`,
         data: { tasks: open },
       };
     },
   },
 ];
+
+/** Said instead of "no messages" when there is no mailbox to look in. */
+export const NOT_CONNECTED_MESSAGE =
+  "Your Gmail isn't connected yet, so I can't see any email. Connect Google in Settings and ask me again.";
 
 export const toolRegistry: Record<string, AnyTool> = Object.fromEntries(
   definitions.map((tool) => [tool.name, tool]),

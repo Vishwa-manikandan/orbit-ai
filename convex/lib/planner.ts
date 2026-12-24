@@ -1,3 +1,4 @@
+import { DAY, atHour } from "./time";
 import type {
   Draft,
   MailThread,
@@ -7,7 +8,6 @@ import type {
   ToolObservation,
 } from "./types";
 
-const DAY = 24 * 60 * 60 * 1000;
 
 function allObservations(context: PlannerContext): ToolObservation[] {
   return context.priorObservations ?? [];
@@ -85,8 +85,18 @@ function parseDays(prompt: string, fallback: number): number {
   return fallback;
 }
 
-function parseDue(prompt: string, now: number): number | undefined {
+function parseDue(prompt: string, now: number, timeZone?: string): number | undefined {
   const lower = prompt.toLowerCase();
+  if (timeZone) {
+    // Working hours on the user's own calendar, never 2 AM of the wrong day.
+    if (lower.includes("tomorrow")) return atHour(now, 1, 9, timeZone);
+    if (lower.includes("next week")) return atHour(now, 7, 9, timeZone);
+    if (lower.includes("today")) {
+      const evening = atHour(now, 0, 18, timeZone);
+      return evening > now ? evening : atHour(now, 1, 0, timeZone) - 60_000;
+    }
+    return undefined;
+  }
   if (lower.includes("tomorrow")) return now + DAY;
   if (lower.includes("next week")) return now + 7 * DAY;
   if (lower.includes("today")) return now + 6 * 60 * 60 * 1000;
@@ -157,7 +167,7 @@ export function rulesPlanner(context: PlannerContext): PlannerResult {
     return {
       provider: "rules",
       steps: [],
-      note: "There's no unsent draft in the outbox. Ask me to draft a reply first — for example, “Draft a reply to Sarah saying I'll share the deck tomorrow.”",
+      note: "There's no unsent draft in the outbox. Ask me to draft a reply first — for example, “Draft a reply to my latest email saying I'll get back to them tomorrow.”",
     };
   }
 
@@ -242,16 +252,17 @@ export function rulesPlanner(context: PlannerContext): PlannerResult {
     return { provider: "rules", steps };
   }
 
-  if (/\b(follow[- ]?up|tasks?|to-?dos?|remind)\b/.test(lower)) {
+  if (/\b(follow[- ]?ups?|tasks?|to-?dos?|remind)\b/.test(lower)) {
     const wantsCreate =
       /\b(add|create|new|remind me|make|send)\b/.test(lower) ||
       /\bfollow[- ]?up (?:with|to|about|on|for)\b/.test(lower);
     if (wantsCreate) {
+      const dueAt = parseDue(prompt, context.now, context.timeZone);
       steps.push({
         tool: "tasks.createFollowUp",
         args: {
           title: extractFollowUpTitle(prompt, context),
-          ...(parseDue(prompt, context.now) ? { dueAt: parseDue(prompt, context.now) } : {}),
+          ...(dueAt ? { dueAt } : {}),
           ...(contact ? { source: contact.from } : {}),
         },
         rationale: "Capture the requested follow-up as a tracked task.",
@@ -300,11 +311,11 @@ export function rulesPlanner(context: PlannerContext): PlannerResult {
       // splits the block on the blank line.
       "I can work across your inbox, calendar, and follow-ups. Try one of these:\n",
       "- “What needs my attention?”",
-      "- “Summarize the thread from Sarah”",
-      "- “Draft a reply to Sarah saying I'll share the launch deck tomorrow”",
+      "- “Summarize my latest email”",
+      "- “Draft a reply saying I'll get back to them tomorrow”",
       "- “Prepare me for my next meeting”",
       "- “Do I have any conflicts tomorrow?”",
-      "- “Add a follow-up with Marcus about the pricing page”",
+      "- “Remind me to send the invoice tomorrow”",
     ].join("\n"),
   };
 }
@@ -315,7 +326,7 @@ export function rulesPlanner(context: PlannerContext): PlannerResult {
  * open-ended request it cannot actually handle.
  */
 export const NO_MODEL_NOTICE =
-  "No language model is configured on this deployment, so I can only run the built-in patterns — I can't answer open-ended questions yet. Set `OPENAI_API_KEY` on the Convex deployment to enable them.";
+  "I can't answer open-ended questions yet, because no language model is set up on this Orbit server. I can still handle the requests below.";
 
 /**
  * Final wording for a plan that produced neither steps nor a direct answer.

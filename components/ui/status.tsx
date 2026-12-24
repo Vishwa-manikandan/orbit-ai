@@ -1,27 +1,21 @@
-import { Badge } from "./badge";
+import { Badge, type BadgeVariant } from "./badge";
 
-const map: Record<
-  string,
-  { label: string; variant: "neutral" | "amber" | "success" | "danger" | "lilac" }
-> = {
-  running: { label: "Running", variant: "lilac" },
-  completed: { label: "Completed", variant: "success" },
-  succeeded: { label: "Succeeded", variant: "success" },
+const map: Record<string, { label: string; variant: BadgeVariant }> = {
+  running: { label: "Working", variant: "working" },
+  completed: { label: "Done", variant: "success" },
+  succeeded: { label: "Done", variant: "success" },
   failed: { label: "Failed", variant: "danger" },
   cancelled: { label: "Stopped", variant: "neutral" },
-  awaiting_approval: { label: "Awaiting approval", variant: "amber" },
+  awaiting_approval: { label: "Needs approval", variant: "decision" },
   approved: { label: "Approved", variant: "success" },
-  rejected: { label: "Declined", variant: "danger" },
-  pending: { label: "Pending", variant: "amber" },
+  rejected: { label: "Declined", variant: "neutral" },
+  pending: { label: "Waiting", variant: "decision" },
 };
 
 export function StatusBadge({ status, className }: { status: string; className?: string }) {
   const meta = map[status] ?? { label: status, variant: "neutral" as const };
   return (
-    <Badge variant={meta.variant} className={className}>
-      {(status === "running" || status === "pending") && (
-        <span className="size-1.5 animate-pulse-soft rounded-full bg-current" />
-      )}
+    <Badge variant={meta.variant} className={className} dot>
       {meta.label}
     </Badge>
   );
@@ -34,16 +28,13 @@ export function statusTextClass(status: string): string {
     case "approved":
       return "text-mint";
     case "failed":
-    case "rejected":
       return "text-rose";
-    case "cancelled":
-      return "text-faint";
     case "awaiting_approval":
     case "pending":
-      return "text-amber";
+      return "text-decision";
     case "running":
-      return "text-lilac";
+      return "text-sky";
     default:
-      return "text-muted";
+      return "text-faint";
   }
 }

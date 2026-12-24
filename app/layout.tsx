@@ -1,15 +1,15 @@
+import { GeistMono } from "geist/font/mono";
+import { GeistSans } from "geist/font/sans";
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
-import { AppShell } from "@/components/app-shell";
 import { ConvexClientProvider } from "@/components/convex-provider";
 import { ThemeProvider } from "@/components/theme-provider";
-import { ThreadProvider } from "@/components/thread-provider";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Orbit AI — Personal agent workspace",
+  title: { default: "Orbit", template: "%s · Orbit" },
   description:
-    "An AI workspace for email, calendar, and follow-ups with observable, approval-gated tool execution.",
+    "An assistant for your email, calendar and follow-ups. It asks before anything is sent.",
 };
 
 export const viewport: Viewport = {
@@ -18,25 +18,22 @@ export const viewport: Viewport = {
   viewportFit: "cover",
 };
 
-/**
- * Applies a stored theme before first paint so switching never flashes the
- * wrong colours. With no stored choice the CSS follows the OS preference.
- */
-const themeScript = `(function(){try{var t=localStorage.getItem("orbit-theme");if(t==="light"||t==="dark"){document.documentElement.dataset.theme=t;}}catch(e){}})();`;
+/** Applies a stored theme before first paint, so it never flashes the wrong one. */
+const themeScript = `(function(){try{if(localStorage.getItem("orbit-theme")==="dark"){document.documentElement.dataset.theme="dark";}}catch(e){}})();`;
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html
+      lang="en"
+      className={`${GeistSans.variable} ${GeistMono.variable}`}
+      suppressHydrationWarning
+    >
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
       <body>
         <ConvexClientProvider>
-          <ThreadProvider>
-            <ThemeProvider>
-              <AppShell>{children}</AppShell>
-            </ThemeProvider>
-          </ThreadProvider>
+          <ThemeProvider>{children}</ThemeProvider>
         </ConvexClientProvider>
       </body>
     </html>

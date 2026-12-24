@@ -1,4 +1,5 @@
 import { query } from "./_generated/server";
+import { requireUserId } from "./lib/authz";
 import { describeProvider } from "./lib/llmProvider";
 
 /**
@@ -8,7 +9,8 @@ import { describeProvider } from "./lib/llmProvider";
  */
 export const status = query({
   args: {},
-  handler: async () => {
+  handler: async (ctx) => {
+    await requireUserId(ctx);
     const descriptor = describeProvider(process.env as Record<string, string | undefined>);
     return {
       ...descriptor,

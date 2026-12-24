@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { AgentError, userMessageFor } from "@/convex/lib/errors";
-import { assertThreadOwner, ownsThread, resolvePrincipal } from "@/convex/lib/authz";
 import {
   decideTool,
   flag,
@@ -88,33 +87,6 @@ describe("tool permissions", () => {
     );
     expect(message).toMatch(/isn't permitted/i);
     expect(message).toContain("Outbound actions are disabled");
-  });
-});
-
-describe("conversation ownership", () => {
-  const session = "a".repeat(32);
-  const other = "b".repeat(32);
-
-  it("requires a well-formed session id", () => {
-    expect(resolvePrincipal(session)).toEqual({ sessionId: session });
-    expect(() => resolvePrincipal(undefined)).toThrow(/session id/i);
-    expect(() => resolvePrincipal("short")).toThrow(/session id/i);
-    expect(() => resolvePrincipal("has spaces in it here")).toThrow(/session id/i);
-  });
-
-  it("lets a session read its own thread and refuses another's", () => {
-    const principal = resolvePrincipal(session);
-    expect(ownsThread({ ownerId: session }, principal)).toBe(true);
-    expect(ownsThread({ ownerId: other }, principal)).toBe(false);
-    expect(() => assertThreadOwner({ ownerId: other }, principal)).toThrow(
-      "This conversation belongs to a different session.",
-    );
-  });
-
-  it("keeps pre-ownership threads reachable until the seed adopts them", () => {
-    const principal = resolvePrincipal(session);
-    expect(ownsThread({}, principal)).toBe(true);
-    expect(() => assertThreadOwner({}, principal)).not.toThrow();
   });
 });
 

@@ -17,11 +17,15 @@
     "convex:codegen": "convex codegen"
   },
   "dependencies": {
+    "@convex-dev/auth": "^2.1.0",
+    "@convex-dev/rate-limiter": "^0.5.0",
+    "@convex-dev/resend": "^0.2.10",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
-    "convex": "1.47.0",
+    "convex": "^1.52.0",
+    "geist": "^1.10.0",
     "lucide-react": "1.59.0",
-    "next": "16.4.2",
+    "next": "^16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-markdown": "^10.1.0",
@@ -30,11 +34,14 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@edge-runtime/vm": "^5.0.0",
     "@playwright/test": "1.64.1",
     "@tailwindcss/postcss": "4.3.3",
     "@types/node": "24.10.1",
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.4",
+    "convex-test": "^0.0.76",
     "tailwindcss": "4.3.3",
     "typescript": "5.9.3",
     "vitest": "5.0.5"

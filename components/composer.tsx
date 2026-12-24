@@ -71,15 +71,15 @@ export function Composer({
     <div className="w-full">
       {editing && (
         <div className="mb-2 flex items-center gap-2 rounded-lg border border-amber/30 bg-amber/[0.06] px-3 py-1.5">
-          <span className="text-[11.5px] text-amber">Editing your message</span>
-          <span className="text-[11.5px] text-faint">· sending replaces the replies after it</span>
+          <span className="text-xs text-amber">Editing your message</span>
+          <span className="text-xs text-faint">· sending replaces the replies after it</span>
           <button
             type="button"
             onClick={() => {
               setText("");
               onCancelEdit?.();
             }}
-            className="ml-auto flex items-center gap-1 rounded px-1 text-[11.5px] text-muted transition hover:text-text"
+            className="ml-auto flex items-center gap-1 rounded px-1 text-xs text-muted transition hover:text-text"
           >
             <X className="size-3" />
             Cancel
@@ -91,7 +91,6 @@ export function Composer({
         className={cn(
           "rounded-2xl border bg-panel shadow-soft transition-colors",
           focused ? "border-amber/45" : "border-line",
-          blockedReason && "opacity-75",
         )}
       >
         <div className="flex items-end gap-2 px-3.5 pt-3 pb-1">
@@ -135,7 +134,7 @@ export function Composer({
               className={cn(
                 "mb-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl transition",
                 text.trim() && !disabled
-                  ? "bg-amber text-accent-ink hover:bg-amber-bright"
+                  ? "bg-ink text-ink-contrast hover:bg-ink-hover"
                   : "border border-line bg-panel-2 text-faint",
               )}
             >
@@ -149,14 +148,14 @@ export function Composer({
         </div>
 
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 pb-2">
-          <span className="flex items-center gap-1 text-[11px] text-faint">
+          <span className="flex items-center gap-1 text-xs text-faint">
             <CornerDownLeft className="size-3" />
             Enter to send
           </span>
-          <span className="text-[11px] text-faint">Shift + Enter for a new line</span>
+          <span className="text-xs text-faint">Shift + Enter for a new line</span>
           <span
             className={cn(
-              "ml-auto font-mono text-[10.5px] tabular-nums",
+              "ml-auto text-xs tabular-nums",
               remaining < 0 ? "text-rose" : remaining < 200 ? "text-amber" : "text-faint",
             )}
             aria-live="polite"

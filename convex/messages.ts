@@ -1,21 +1,19 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { internalMutation, mutation, type MutationCtx } from "./_generated/server";
-import { assertThreadOwner, resolvePrincipal } from "./lib/authz";
+import { owned, requireUserId } from "./lib/authz";
 
 /** Thumbs feedback on an answer. Persisted so the choice survives a reload. */
 export const setFeedback = mutation({
   args: {
     messageId: v.id("messages"),
-    sessionId: v.string(),
     value: v.union(v.literal("up"), v.literal("down"), v.literal("none")),
   },
-  handler: async (ctx, { messageId, sessionId, value }) => {
+  handler: async (ctx, { messageId, value }) => {
+    const userId = await requireUserId(ctx);
     const message = await ctx.db.get(messageId);
-    if (!message) throw new Error("Message not found.");
-    const thread = await ctx.db.get(message.threadId);
-    if (!thread) throw new Error("Conversation not found.");
-    assertThreadOwner(thread, resolvePrincipal(sessionId));
+    if (!message) throw new ConvexError("Message not found.");
+    owned(await ctx.db.get(message.threadId), userId, "Conversation");
 
     await ctx.db.patch(messageId, {
       feedback: value === "none" ? undefined : value,
@@ -64,22 +62,20 @@ async function deleteTail(ctx: MutationCtx, threadId: Id<"threads">, keep: { _id
 async function ownedUserMessage(
   ctx: MutationCtx,
   messageId: Id<"messages">,
-  sessionId: string,
+  userId: Id<"users">,
 ) {
   const message = await ctx.db.get(messageId);
-  if (!message) throw new Error("Message not found.");
-  const thread = await ctx.db.get(message.threadId);
-  if (!thread) throw new Error("Conversation not found.");
-  assertThreadOwner(thread, resolvePrincipal(sessionId));
-  if (message.role !== "user") throw new Error("Only your own messages can be edited or retried.");
+  if (!message) throw new ConvexError("Message not found.");
+  owned(await ctx.db.get(message.threadId), userId, "Conversation");
+  if (message.role !== "user") throw new ConvexError("Only your own messages can be edited or retried.");
   return message;
 }
 
 /** Rewrites a user message and discards everything that followed it. */
 export const editUserMessage = internalMutation({
-  args: { messageId: v.id("messages"), text: v.string(), sessionId: v.string() },
-  handler: async (ctx, { messageId, text, sessionId }) => {
-    const message = await ownedUserMessage(ctx, messageId, sessionId);
+  args: { messageId: v.id("messages"), text: v.string(), userId: v.id("users") },
+  handler: async (ctx, { messageId, text, userId }) => {
+    const message = await ownedUserMessage(ctx, messageId, userId);
 
     await deleteTail(ctx, message.threadId, message);
     await ctx.db.patch(messageId, { content: text, createdAt: Date.now() });
@@ -94,9 +90,9 @@ export const editUserMessage = internalMutation({
  * be planned again. The user message itself is kept, so nothing is duplicated.
  */
 export const prepareRegenerate = internalMutation({
-  args: { messageId: v.id("messages"), sessionId: v.string() },
-  handler: async (ctx, { messageId, sessionId }) => {
-    const message = await ownedUserMessage(ctx, messageId, sessionId);
+  args: { messageId: v.id("messages"), userId: v.id("users") },
+  handler: async (ctx, { messageId, userId }) => {
+    const message = await ownedUserMessage(ctx, messageId, userId);
 
     await deleteTail(ctx, message.threadId, message);
     await ctx.db.patch(message.threadId, { updatedAt: Date.now() });

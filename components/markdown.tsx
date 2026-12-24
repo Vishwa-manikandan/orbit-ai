@@ -30,7 +30,7 @@ export function CopyButton({
       aria-label={copied ? "Copied" : label}
       title={copied ? "Copied" : label}
       className={cn(
-        "flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[11.5px] text-muted transition hover:bg-hover hover:text-text",
+        "flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted transition hover:bg-hover hover:text-text",
         className,
       )}
     >
@@ -74,14 +74,8 @@ export function Markdown({ content, className }: { content: string; className?: 
               {children}
             </a>
           ),
-          img: ({ src, alt }) => (
-            <img
-              src={typeof src === "string" ? src : undefined}
-              alt={alt ?? ""}
-              loading="lazy"
-              className="max-h-80 rounded-lg border border-line"
-            />
-          ),
+          // Text can come from an email. A remote image would tell its sender it was read.
+          img: ({ alt }) => <span>{alt ? `[image: ${alt}]` : "[image]"}</span>,
         }}
       >
         {content}

@@ -1,15 +1,20 @@
 import { v } from "convex/values";
 import { query } from "./_generated/server";
-import { ownedThreadIds } from "./ownership";
+import { requireUserId } from "./lib/authz";
+import { startOfDay } from "./lib/time";
 
 export const list = query({
-  args: { limit: v.optional(v.number()), sessionId: v.string() },
-  handler: async (ctx, { limit, sessionId }) => {
+  args: { limit: v.optional(v.number()) },
+  handler: async (ctx, { limit }) => {
     const take = Math.min(Math.max(limit ?? 25, 1), 50);
-    const allowedThreads = await ownedThreadIds(ctx, sessionId);
-    const runs = (await ctx.db.query("agentRuns").order("desc").take(take * 3))
-      .filter((run) => allowedThreads.has(run.threadId))
-      .slice(0, take);
+    const userId = await requireUserId(ctx);
+    const user = await ctx.db.get(userId);
+    const allRuns = await ctx.db
+      .query("agentRuns")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .order("desc")
+      .take(200);
+    const runs = allRuns.slice(0, take);
 
     const enriched = [];
     for (const run of runs) {
@@ -51,18 +56,18 @@ export const list = query({
       });
     }
 
-    const allRuns = (await ctx.db.query("agentRuns").order("desc").take(200)).filter((run) =>
-      allowedThreads.has(run.threadId),
-    );
     const completed = allRuns.filter((r) => r.status === "completed").length;
     const failed = allRuns.filter((r) => r.status === "failed").length;
     const awaiting = allRuns.filter((r) => r.status === "awaiting_approval").length;
     const finished = completed + failed;
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-    const runsToday = allRuns.filter((r) => r.createdAt >= startOfDay.getTime()).length;
+    const today = startOfDay(Date.now(), user?.timeZone ?? "UTC");
+    const runsToday = allRuns.filter((r) => r.createdAt >= today).length;
 
-    const audit = await ctx.db.query("auditEvents").order("desc").take(80);
+    const audit = await ctx.db
+      .query("auditEvents")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .order("desc")
+      .take(80);
 
     return {
       runs: enriched,

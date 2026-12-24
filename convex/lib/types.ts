@@ -22,6 +22,7 @@ export type MailThread = {
 export type Draft = {
   id: string;
   threadId: string;
+  to: string;
   subject: string;
   body: string;
   status: "draft" | "sent";
@@ -33,6 +34,7 @@ export type CalendarEvent = {
   title: string;
   start: number;
   end: number;
+  allDay?: boolean;
   location: string;
   attendees: { name: string; email: string }[];
   description: string;
@@ -56,8 +58,8 @@ export type SendReceipt = {
 
 /**
  * The boundary between the agent's tools and the outside world.
- * Convex wires this to database-backed mock adapters; tests use an in-memory
- * implementation. Gmail/Calendar adapters can implement the same interface.
+ * Convex wires this to the signed-in user's synced Gmail and Calendar data and to
+ * the Gmail send API; tests use an in-memory implementation.
  */
 export interface WorkspacePort {
   searchMail(input: { query?: string; needsAttention?: boolean; limit: number }): Promise<MailThread[]>;
@@ -119,6 +121,12 @@ export type ToolContext = {
   port: WorkspacePort;
   now: number;
   runId?: string;
+  /** Signs drafted replies. */
+  userName?: string;
+  /** Times are written for the user, not for the server. */
+  timeZone?: string;
+  /** False when no mailbox is connected, so an empty result is not "no mail". */
+  mailConnected?: boolean;
 };
 
 export type PlanStep = {
@@ -129,6 +137,8 @@ export type PlanStep = {
 
 export type PlannerContext = {
   now: number;
+  timeZone?: string;
+  mailConnected?: boolean;
   prompt: string;
   recentMessages: ConversationMessage[];
   mail: MailThread[];

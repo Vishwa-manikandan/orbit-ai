@@ -6,76 +6,92 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
+  useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
-import { getSessionId } from "@/lib/session";
+import { messageOf } from "@/lib/errors";
+
+type ThreadId = Id<"threads">;
 
 type ThreadContextValue = {
-  threadId: Id<"threads"> | null;
-  /** Conversation ownership key; null until it has been read from storage. */
-  sessionId: string | null;
-  ready: boolean;
+  threadId: ThreadId | null;
   error: string | null;
-  selectThread: (id: Id<"threads">) => void;
+  /** Opens the latest conversation if none is open yet. */
+  openLatest: () => Promise<void>;
+  selectThread: (id: ThreadId) => void;
   newThread: () => Promise<void>;
+  /** Starts a new conversation with this request, from anywhere in the app. */
+  ask: (text: string) => Promise<void>;
+  /** The request `ask` left for this conversation. It can be taken once. */
+  takePrompt: (id: ThreadId) => string | null;
 };
 
 const ThreadContext = createContext<ThreadContextValue | null>(null);
 
 export function ThreadProvider({ children }: { children: ReactNode }) {
-  const ensureSeeded = useMutation(api.seed.ensureSeeded);
   const createThread = useMutation(api.threads.create);
+  const latest = useMutation(api.threads.openLatest);
   const router = useRouter();
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  const [threadId, setThreadId] = useState<Id<"threads"> | null>(null);
-  const [ready, setReady] = useState(false);
+  const [threadId, setThreadId] = useState<ThreadId | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const prompt = useRef<{ id: ThreadId; text: string } | null>(null);
+  const opening = useRef(false);
 
-  useEffect(() => {
-    setSessionId(getSessionId());
-  }, []);
-
-  useEffect(() => {
-    if (!sessionId) return;
-    let cancelled = false;
-    ensureSeeded({ sessionId })
-      .then((result) => {
-        if (cancelled) return;
-        setThreadId(result.threadId);
-        setReady(true);
-      })
-      .catch((cause: unknown) => {
-        if (cancelled) return;
-        setError(cause instanceof Error ? cause.message : "Could not connect to the workspace.");
-        setReady(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [ensureSeeded, sessionId]);
-
-  const selectThread = useCallback((id: Id<"threads">) => {
-    setThreadId(id);
-  }, []);
-
-  const newThread = useCallback(async () => {
-    if (!sessionId) return;
-    const id = await createThread({ sessionId });
-    setThreadId(id);
-    router.push("/");
-  }, [createThread, router, sessionId]);
-
-  return (
-    <ThreadContext.Provider
-      value={{ threadId, sessionId, ready, error, selectThread, newThread }}
-    >
-      {children}
-    </ThreadContext.Provider>
+  const start = useCallback(
+    async (text?: string) => {
+      opening.current = true;
+      setError(null);
+      router.push("/chat");
+      try {
+        const id = await createThread();
+        if (text) prompt.current = { id, text };
+        setThreadId(id);
+      } catch (cause) {
+        setError(messageOf(cause, "Couldn't start a conversation. Try again."));
+      } finally {
+        opening.current = false;
+      }
+    },
+    [createThread, router],
   );
+
+  const openLatest = useCallback(async () => {
+    if (opening.current) return;
+    opening.current = true;
+    setError(null);
+    try {
+      const id = await latest();
+      setThreadId((current) => current ?? id);
+    } catch (cause) {
+      setError(messageOf(cause, "Couldn't open your conversations. Try again."));
+    } finally {
+      opening.current = false;
+    }
+  }, [latest]);
+
+  const value = useMemo<ThreadContextValue>(
+    () => ({
+      threadId,
+      error,
+      openLatest,
+      selectThread: setThreadId,
+      newThread: () => start(),
+      ask: (text) => start(text),
+      takePrompt: (id) => {
+        if (prompt.current?.id !== id) return null;
+        const { text } = prompt.current;
+        prompt.current = null;
+        return text;
+      },
+    }),
+    [error, openLatest, start, threadId],
+  );
+
+  return <ThreadContext.Provider value={value}>{children}</ThreadContext.Provider>;
 }
 
 export function useThread() {

@@ -1,24 +1,22 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
-import { assertThreadOwner } from "./lib/authz";
-import { resolvePrincipal } from "./lib/authz";
+import { owned, requireUserId } from "./lib/authz";
 
 /**
- * Conversations for one session. Search matches the title and every message in
+ * Conversations for one user. Search matches the title and every message in
  * the thread, so a phrase from deep in a conversation still finds it; archived
  * threads are excluded unless the caller asks for them.
  */
 export const list = query({
   args: {
-    sessionId: v.string(),
     query: v.optional(v.string()),
     archived: v.optional(v.boolean()),
   },
-  handler: async (ctx, { sessionId, query: search, archived }) => {
-    const principal = resolvePrincipal(sessionId);
+  handler: async (ctx, { query: search, archived }) => {
+    const userId = await requireUserId(ctx);
     const threads = await ctx.db
       .query("threads")
-      .withIndex("by_owner", (q) => q.eq("ownerId", principal.sessionId))
+      .withIndex("by_user", (q) => q.eq("userId", userId))
       .order("desc")
       .take(80);
 
@@ -67,25 +65,47 @@ export const list = query({
 });
 
 export const archivedCount = query({
-  args: { sessionId: v.string() },
-  handler: async (ctx, { sessionId }) => {
-    const principal = resolvePrincipal(sessionId);
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
     const threads = await ctx.db
       .query("threads")
-      .withIndex("by_owner", (q) => q.eq("ownerId", principal.sessionId))
+      .withIndex("by_user", (q) => q.eq("userId", userId))
       .take(80);
     return threads.filter((thread) => Boolean(thread.archivedAt)).length;
   },
 });
 
 export const create = mutation({
-  args: { sessionId: v.string() },
-  handler: async (ctx, { sessionId }) => {
-    const principal = resolvePrincipal(sessionId);
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
     const now = Date.now();
     return await ctx.db.insert("threads", {
       title: "New conversation",
-      ownerId: principal.sessionId,
+      userId,
+      createdAt: now,
+      updatedAt: now,
+    });
+  },
+});
+
+/** The conversation to open first: the latest one, or a new empty one. */
+export const openLatest = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
+    const recent = await ctx.db
+      .query("threads")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .order("desc")
+      .take(20);
+    const current = recent.find((thread) => !thread.archivedAt);
+    if (current) return current._id;
+    const now = Date.now();
+    return await ctx.db.insert("threads", {
+      title: "New conversation",
+      userId,
       createdAt: now,
       updatedAt: now,
     });
@@ -93,25 +113,22 @@ export const create = mutation({
 });
 
 export const rename = mutation({
-  args: { threadId: v.id("threads"), sessionId: v.string(), title: v.string() },
-  handler: async (ctx, { threadId, sessionId, title }) => {
-    const thread = await ctx.db.get(threadId);
-    if (!thread) throw new Error("Conversation not found.");
-    assertThreadOwner(thread, resolvePrincipal(sessionId));
+  args: { threadId: v.id("threads"), title: v.string() },
+  handler: async (ctx, { threadId, title }) => {
+    owned(await ctx.db.get(threadId), await requireUserId(ctx), "Conversation");
 
     const clean = title.replace(/\s+/g, " ").trim().slice(0, 120);
-    if (!clean) throw new Error("A conversation needs a title.");
+    if (!clean) throw new ConvexError("A conversation needs a title.");
     await ctx.db.patch(threadId, { title: clean, updatedAt: Date.now() });
     return clean;
   },
 });
 
 export const archive = mutation({
-  args: { threadId: v.id("threads"), sessionId: v.string(), archived: v.boolean() },
-  handler: async (ctx, { threadId, sessionId, archived }) => {
-    const thread = await ctx.db.get(threadId);
-    if (!thread) throw new Error("Conversation not found.");
-    assertThreadOwner(thread, resolvePrincipal(sessionId));
+  args: { threadId: v.id("threads"), archived: v.boolean() },
+  handler: async (ctx, { threadId, archived }) => {
+    const userId = await requireUserId(ctx);
+    const thread = owned(await ctx.db.get(threadId), userId, "Conversation");
 
     await ctx.db.patch(threadId, {
       archivedAt: archived ? Date.now() : undefined,
@@ -127,11 +144,9 @@ export const archive = mutation({
  * agent did, not part of the conversation.
  */
 export const remove = mutation({
-  args: { threadId: v.id("threads"), sessionId: v.string() },
-  handler: async (ctx, { threadId, sessionId }) => {
-    const thread = await ctx.db.get(threadId);
-    if (!thread) throw new Error("Conversation not found.");
-    assertThreadOwner(thread, resolvePrincipal(sessionId));
+  args: { threadId: v.id("threads") },
+  handler: async (ctx, { threadId }) => {
+    owned(await ctx.db.get(threadId), await requireUserId(ctx), "Conversation");
 
     const runs = await ctx.db
       .query("agentRuns")

@@ -1,10 +1,20 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
-import { internalMutation, internalQuery, query } from "./_generated/server";
-import { ownedThreadIds } from "./ownership";
+import { internalMutation, internalQuery } from "./_generated/server";
+import { owned } from "./lib/authz";
+import { DAY } from "./lib/time";
 import type { CalendarEvent, Draft, FollowUp, MailThread } from "./lib/types";
 
-function mapMail(doc: Doc<"mailThreads">): MailThread {
+/**
+ * The agent's view of one user's data. Internal only: every function takes the
+ * user id that the calling action read from the session, and every read goes
+ * through an index that starts with it.
+ */
+
+const HOUR = 60 * 60 * 1000;
+
+/** Search results carry a preview; reading one thread returns it in full. */
+function mapMail(doc: Doc<"mailThreads">, full = false): MailThread {
   return {
     id: doc._id,
     from: doc.from,
@@ -15,7 +25,9 @@ function mapMail(doc: Doc<"mailThreads">): MailThread {
     needsAttention: doc.needsAttention,
     labels: doc.labels,
     receivedAt: doc.receivedAt,
-    messages: doc.messages,
+    messages: full
+      ? doc.messages
+      : doc.messages.slice(-2).map((m) => ({ ...m, body: m.body.slice(0, 1_000) })),
   };
 }
 
@@ -23,9 +35,11 @@ function mapDraft(doc: Doc<"drafts">): Draft {
   return {
     id: doc._id,
     threadId: doc.mailThreadId,
+    to: doc.to,
     subject: doc.subject,
     body: doc.body,
-    status: doc.status,
+    // The agent only needs to know whether it may still be sent.
+    status: doc.status === "draft" ? "draft" : "sent",
     createdAt: doc.createdAt,
   };
 }
@@ -36,6 +50,7 @@ function mapEvent(doc: Doc<"calendarEvents">): CalendarEvent {
     title: doc.title,
     start: doc.start,
     end: doc.end,
+    allDay: doc.allDay,
     location: doc.location,
     attendees: doc.attendees,
     description: doc.description,
@@ -53,212 +68,191 @@ function mapTask(doc: Doc<"tasks">): FollowUp {
   };
 }
 
-async function searchMailDocs(
-  ctx: { db: any },
-  input: { query?: string; needsAttention?: boolean; limit?: number },
-) {
-  const limit = Math.min(Math.max(input.limit ?? 5, 1), 20);
-  const docs = (await ctx.db
-    .query("mailThreads")
-    .withIndex("by_receivedAt")
-    .order("desc")
-    .collect()) as Doc<"mailThreads">[];
-  const needle = input.query?.trim().toLowerCase();
-  return docs
-    .filter((doc) => (input.needsAttention ? doc.needsAttention : true))
-    .filter((doc) => {
-      if (!needle) return true;
-      const haystack = [
-        doc.from,
-        doc.fromEmail,
-        doc.subject,
-        doc.snippet,
-        ...doc.messages.map((m) => m.body),
-      ]
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(needle);
-    })
-    .slice(0, limit);
-}
-
 export const searchMail = internalQuery({
   args: {
+    userId: v.id("users"),
     query: v.optional(v.string()),
     needsAttention: v.optional(v.boolean()),
     limit: v.optional(v.number()),
   },
-  handler: async (ctx, args) => (await searchMailDocs(ctx, args)).map(mapMail),
+  handler: async (ctx, { userId, query, needsAttention, limit }) => {
+    const needle = query?.trim().toLowerCase();
+    const docs = await ctx.db
+      .query("mailThreads")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .order("desc")
+      .take(100);
+    return docs
+      .filter((doc) => !needsAttention || doc.needsAttention)
+      .filter(
+        (doc) =>
+          !needle ||
+          [doc.from, doc.fromEmail, doc.subject, doc.snippet, ...doc.messages.map((m) => m.body)]
+            .join(" ")
+            .toLowerCase()
+            .includes(needle),
+      )
+      .slice(0, Math.min(Math.max(limit ?? 5, 1), 20))
+      .map((doc) => mapMail(doc));
+  },
 });
 
 export const getMailThread = internalQuery({
-  args: { id: v.string() },
-  handler: async (ctx, { id }) => {
-    const doc = await ctx.db.get(id as Doc<"mailThreads">["_id"]);
-    return doc ? mapMail(doc) : null;
+  args: { userId: v.id("users"), id: v.string() },
+  handler: async (ctx, { userId, id }) => {
+    const threadId = ctx.db.normalizeId("mailThreads", id);
+    const doc = threadId ? await ctx.db.get(threadId) : null;
+    return doc?.userId === userId ? mapMail(doc, true) : null;
   },
 });
 
 export const createDraft = internalMutation({
   args: {
+    userId: v.id("users"),
     threadId: v.string(),
     subject: v.string(),
     body: v.string(),
-    runId: v.optional(v.string()),
+    runId: v.optional(v.id("agentRuns")),
   },
-  handler: async (ctx, args) => {
-    const threadId = ctx.db.normalizeId("mailThreads", args.threadId);
-    if (!threadId) throw new Error("Thread not found.");
-    const runId = args.runId ? ctx.db.normalizeId("agentRuns", args.runId) : null;
-    const id = await ctx.db.insert("drafts", {
-      mailThreadId: threadId,
-      subject: args.subject.slice(0, 300),
-      body: args.body.slice(0, 8000),
+  handler: async (ctx, { userId, threadId, subject, body, runId }) => {
+    const id = ctx.db.normalizeId("mailThreads", threadId);
+    const thread = owned(id ? await ctx.db.get(id) : null, userId, "Email thread");
+    const now = Date.now();
+    const draftId = await ctx.db.insert("drafts", {
+      userId,
+      mailThreadId: thread._id,
+      to: thread.replyTo,
+      subject: subject.slice(0, 300),
+      body: body.slice(0, 8000),
       status: "draft",
-      createdAt: Date.now(),
-      ...(runId ? { runId } : {}),
+      createdAt: now,
+      updatedAt: now,
+      runId,
     });
-    const doc = await ctx.db.get(id);
-    if (!doc) throw new Error("Draft could not be created.");
-    return mapDraft(doc);
+    return mapDraft((await ctx.db.get(draftId))!);
   },
 });
 
 export const getDraft = internalQuery({
-  args: { id: v.string() },
-  handler: async (ctx, { id }) => {
-    // normalizeId returns null for an id from another table instead of throwing,
-    // so a caller that passed a thread id gets "not found" rather than a crash.
+  args: { userId: v.id("users"), id: v.string() },
+  handler: async (ctx, { userId, id }) => {
+    // normalizeId returns null for an id from another table instead of throwing.
     const draftId = ctx.db.normalizeId("drafts", id);
-    if (!draftId) return null;
-    const doc = await ctx.db.get(draftId);
-    return doc ? mapDraft(doc) : null;
+    const doc = draftId ? await ctx.db.get(draftId) : null;
+    return doc?.userId === userId ? mapDraft(doc) : null;
   },
 });
 
 /**
  * The draft a send should act on. Models routinely pass the *thread* id they were
- * shown instead of the draft id returned by email.draftReply, and failing an
- * already-approved send on that is a bad trade: when the id decodes as a thread,
- * fall back to that thread's newest unsent draft. Anything else is `null`, so
- * the caller can explain exactly what is missing.
+ * shown instead of the draft id returned by email.draftReply. When the id decodes
+ * as a thread, use that thread's newest unsent draft. Anything else is `null`.
  */
 export const resolveDraft = internalQuery({
-  args: { draftId: v.string() },
-  handler: async (ctx, { draftId }) => {
+  args: { userId: v.id("users"), draftId: v.string() },
+  handler: async (ctx, { userId, draftId }) => {
     const direct = ctx.db.normalizeId("drafts", draftId);
     if (direct) {
       const doc = await ctx.db.get(direct);
-      return doc ? mapDraft(doc) : null;
+      return doc?.userId === userId ? mapDraft(doc) : null;
     }
     const threadId = ctx.db.normalizeId("mailThreads", draftId);
     if (!threadId) return null;
-    const unsent = await ctx.db
+    const drafts = await ctx.db
       .query("drafts")
-      .withIndex("by_status", (q) => q.eq("status", "draft"))
+      .withIndex("by_mail_thread", (q) => q.eq("mailThreadId", threadId))
       .order("desc")
       .take(20);
-    const doc = unsent.find((item) => item.mailThreadId === threadId);
+    const doc = drafts.find((item) => item.userId === userId && item.status === "draft");
     return doc ? mapDraft(doc) : null;
   },
 });
 
-export const sendDraft = internalMutation({
-  args: { id: v.string() },
-  handler: async (ctx, { id }) => {
-    const draftId = ctx.db.normalizeId("drafts", id);
-    if (!draftId) throw new Error("That draft could not be found, so nothing was sent.");
-    const draft = await ctx.db.get(draftId);
-    if (!draft) throw new Error("Draft not found.");
-    if (draft.status === "sent") throw new Error("Draft was already sent.");
-    const thread = await ctx.db.get(draft.mailThreadId);
-    if (!thread) throw new Error("Thread not found.");
-    const sentAt = Date.now();
-    await ctx.db.patch(draftId, { status: "sent", sentAt });
-    await ctx.db.patch(thread._id, {
-      messages: [
-        ...thread.messages,
-        { from: "Alex Rivera", body: draft.body, sentAt },
-      ],
-      needsAttention: false,
-      unread: false,
-    });
-    return {
-      draftId,
-      to: thread.fromEmail,
-      subject: draft.subject,
-      sentAt,
-    };
-  },
-});
-
 export const listEvents = internalQuery({
-  args: { days: v.number(), now: v.number() },
-  handler: async (ctx, { days, now }) => {
-    const end = now + days * 24 * 60 * 60 * 1000;
+  args: { userId: v.id("users"), days: v.number(), now: v.number() },
+  handler: async (ctx, { userId, days, now }) => {
     const docs = await ctx.db
       .query("calendarEvents")
-      .withIndex("by_start", (q) => q.gte("start", now - 60 * 60 * 1000).lt("start", end))
-      .collect();
-    return docs.map(mapEvent);
+      // A day back, so an event that is still running is included.
+      .withIndex("by_user", (q) =>
+        q.eq("userId", userId).gte("start", now - DAY).lt("start", now + days * DAY),
+      )
+      .take(200);
+    return docs.filter((doc) => doc.end > now).map(mapEvent);
   },
 });
 
 export const getEvent = internalQuery({
-  args: { id: v.string() },
-  handler: async (ctx, { id }) => {
-    const doc = await ctx.db.get(id as Doc<"calendarEvents">["_id"]);
-    return doc ? mapEvent(doc) : null;
+  args: { userId: v.id("users"), id: v.string() },
+  handler: async (ctx, { userId, id }) => {
+    const eventId = ctx.db.normalizeId("calendarEvents", id);
+    const doc = eventId ? await ctx.db.get(eventId) : null;
+    return doc?.userId === userId ? mapEvent(doc) : null;
   },
 });
 
 export const createFollowUp = internalMutation({
   args: {
+    userId: v.id("users"),
     title: v.string(),
     dueAt: v.optional(v.number()),
     source: v.optional(v.string()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, { userId, title, dueAt, source }) => {
+    const clean = title.trim().slice(0, 200);
+    if (!clean) throw new ConvexError("A follow-up needs a title.");
     const id = await ctx.db.insert("tasks", {
-      title: args.title.slice(0, 200),
+      userId,
+      title: clean,
       status: "open",
-      dueAt: args.dueAt,
-      source: args.source,
+      dueAt,
+      source,
       createdAt: Date.now(),
     });
-    const doc = await ctx.db.get(id);
-    if (!doc) throw new Error("Follow-up could not be created.");
-    return mapTask(doc);
+    return mapTask((await ctx.db.get(id))!);
   },
 });
 
 export const listFollowUps = internalQuery({
-  args: {},
-  handler: async (ctx) => {
-    const docs = await ctx.db.query("tasks").order("desc").take(30);
+  args: { userId: v.id("users") },
+  handler: async (ctx, { userId }) => {
+    const docs = await ctx.db
+      .query("tasks")
+      .withIndex("by_user_status", (q) => q.eq("userId", userId).eq("status", "open"))
+      .order("desc")
+      .take(50);
     return docs.map(mapTask);
   },
 });
 
 export const getAgentContext = internalQuery({
-  args: { threadId: v.id("threads"), runId: v.optional(v.id("agentRuns")) },
-  handler: async (ctx, { threadId, runId }) => {
+  args: {
+    userId: v.id("users"),
+    threadId: v.id("threads"),
+    runId: v.optional(v.id("agentRuns")),
+  },
+  handler: async (ctx, { userId, threadId, runId }) => {
     const now = Date.now();
+    owned(await ctx.db.get(threadId), userId, "Conversation");
     const mailDocs = await ctx.db
       .query("mailThreads")
-      .withIndex("by_receivedAt")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
       .order("desc")
-      .take(10);
+      .take(40);
     const draftDocs = await ctx.db
       .query("drafts")
-      .withIndex("by_status", (q) => q.eq("status", "draft"))
+      .withIndex("by_user_status", (q) => q.eq("userId", userId).eq("status", "draft"))
       .order("desc")
       .take(3);
     const eventDocs = await ctx.db
       .query("calendarEvents")
-      .withIndex("by_start", (q) => q.gte("start", now - 60 * 60 * 1000))
-      .take(8);
-    const taskDocs = await ctx.db.query("tasks").order("desc").take(20);
+      .withIndex("by_user", (q) => q.eq("userId", userId).gte("start", now - HOUR))
+      .take(20);
+    const taskDocs = await ctx.db
+      .query("tasks")
+      .withIndex("by_user_status", (q) => q.eq("userId", userId).eq("status", "open"))
+      .order("desc")
+      .take(20);
     const messageDocs = await ctx.db
       .query("messages")
       .withIndex("by_thread", (q) => q.eq("threadId", threadId))
@@ -286,9 +280,10 @@ export const getAgentContext = internalQuery({
 
     return {
       now,
-      mail: mailDocs.map(mapMail),
+      mail: mailDocs.map((doc) => mapMail(doc)),
       drafts: draftDocs.map(mapDraft),
-      events: eventDocs.map(mapEvent),
+      // "The next meeting" is never an all-day note.
+      events: eventDocs.filter((doc) => !doc.allDay && doc.end > now).slice(0, 8).map(mapEvent),
       tasks: taskDocs.map(mapTask),
       recentMessages: messageDocs
         .reverse()
@@ -303,70 +298,6 @@ export const getAgentContext = internalQuery({
           summary: execution.summary ?? "",
           data: execution.result,
         })),
-    };
-  },
-});
-
-export const sidebar = query({
-  args: { sessionId: v.string() },
-  handler: async (ctx, { sessionId }) => {
-    const now = Date.now();
-    const allowedThreads = await ownedThreadIds(ctx, sessionId);
-    const events = await ctx.db
-      .query("calendarEvents")
-      .withIndex("by_start", (q) => q.gte("start", now - 60 * 60 * 1000))
-      .take(4);
-    const mailDocs = await ctx.db
-      .query("mailThreads")
-      .withIndex("by_receivedAt")
-      .order("desc")
-      .take(10);
-    const drafts = await ctx.db
-      .query("drafts")
-      .withIndex("by_status", (q) => q.eq("status", "draft"))
-      .order("desc")
-      .take(1);
-    const pendingDocs = await ctx.db
-      .query("approvals")
-      .withIndex("by_status", (q) => q.eq("status", "pending"))
-      .take(10);
-    // Pending work is shown only for conversations this session owns.
-    const pendingApprovals = [];
-    for (const approval of pendingDocs) {
-      const run = await ctx.db.get(approval.runId);
-      if (run && allowedThreads.has(run.threadId)) pendingApprovals.push(approval);
-    }
-    const tasks = await ctx.db
-      .query("tasks")
-      .withIndex("by_status", (q) => q.eq("status", "open"))
-      .take(5);
-    const audit = await ctx.db.query("auditEvents").order("desc").take(6);
-    const attention = mailDocs.filter((m) => m.needsAttention).slice(0, 4);
-
-    return {
-      now,
-      events: events.map(mapEvent),
-      attention: attention.map((m) => ({
-        id: m._id,
-        from: m.from,
-        subject: m.subject,
-        snippet: m.snippet,
-        receivedAt: m.receivedAt,
-      })),
-      draft: drafts[0] ? mapDraft(drafts[0]) : null,
-      pendingApprovals: pendingApprovals.map((a) => ({
-        id: a._id,
-        title: a.title,
-        requestedAt: a.requestedAt,
-        runId: a.runId,
-      })),
-      tasks: tasks.map(mapTask),
-      audit,
-      counts: {
-        attention: mailDocs.filter((m) => m.needsAttention).length,
-        pendingApprovals: pendingApprovals.length,
-        openTasks: tasks.length,
-      },
     };
   },
 });

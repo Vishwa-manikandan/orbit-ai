@@ -86,6 +86,7 @@ export function makeState(): MemoryState {
     {
       id: "draft_sarah",
       threadId: "mail_sarah",
+      to: "sarah@example.com",
       subject: "Re: Q3 launch timeline",
       body: "Hi Sarah,\n\nWe're on track for Thursday. I'll send the deck tomorrow.\n\nBest,\nAlex",
       status: "draft",
@@ -168,6 +169,7 @@ export function createMemoryPort(seed: MemoryState = makeState()): WorkspacePort
       const draft: Draft = {
         id: `draft_${state.drafts.length + 1}`,
         threadId,
+        to: state.mail.find((thread) => thread.id === threadId)?.fromEmail ?? "",
         subject,
         body,
         status: "draft",
