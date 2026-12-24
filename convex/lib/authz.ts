@@ -1,41 +1,33 @@
+import { getAuthUserId } from "@convex-dev/auth/server";
+import { ConvexError } from "convex/values";
+import type { Id } from "../_generated/dataModel";
+import type { ActionCtx, MutationCtx, QueryCtx } from "../_generated/server";
+
+// Actions can run queries too; the library's parameter type only names the
+// query and mutation form.
+type AuthCtx = Parameters<typeof getAuthUserId>[0];
+
 /**
- * Conversation isolation.
- *
- * This workspace has no sign-in, so the boundary is a random session id that
- * the browser keeps in local storage. It stops one browser session from reading
- * or driving another session's conversations, runs, and approvals. It is *not*
- * authentication: a caller who knows another session id can use it. Replace
- * `resolvePrincipal` with the real auth provider's user id when auth lands —
- * every call site already funnels through it.
+ * Every public function starts here. The user id comes from the verified session
+ * token, never from an argument, so a caller cannot ask for someone else's data.
  */
-export type Principal = { sessionId: string };
-
-const SESSION_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
-
-export function resolvePrincipal(sessionId: string | undefined): Principal {
-  if (!sessionId || !SESSION_PATTERN.test(sessionId)) {
-    throw new Error("A valid session id is required for this request.");
-  }
-  return { sessionId };
+export async function requireUserId(
+  ctx: QueryCtx | MutationCtx | ActionCtx,
+): Promise<Id<"users">> {
+  const userId = await getAuthUserId(ctx as AuthCtx);
+  if (!userId) throw new ConvexError("Please sign in to continue.");
+  return userId;
 }
 
 /**
- * Rows created before ownership existed have no `ownerId`. They stay reachable
- * so a local demo isn't stranded, and the seed claims them for the first
- * session that boots.
+ * Loads a document only if it belongs to the user. Missing and not-yours are
+ * the same answer on purpose, so ids cannot be probed.
  */
-export function ownsThread(
-  thread: { ownerId?: string },
-  principal: Principal,
-): boolean {
-  return !thread.ownerId || thread.ownerId === principal.sessionId;
-}
-
-export function assertThreadOwner(
-  thread: { ownerId?: string },
-  principal: Principal,
-): void {
-  if (!ownsThread(thread, principal)) {
-    throw new Error("This conversation belongs to a different session.");
-  }
+export function owned<T extends { userId: Id<"users"> }>(
+  doc: T | null,
+  userId: Id<"users">,
+  label = "Item",
+): T {
+  if (!doc || doc.userId !== userId) throw new ConvexError(`${label} not found.`);
+  return doc;
 }

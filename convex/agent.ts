@@ -1,5 +1,6 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
+import { limiter } from "./lib/limits";
 import {
   duplicateSubmission,
   duplicateSubmissionMessage,
@@ -30,7 +31,17 @@ export const startRun = internalMutation({
       .take(5);
     const now = Date.now();
     const blocking = duplicateSubmission(recentRuns, now);
-    if (blocking) throw new Error(duplicateSubmissionMessage(blocking.status));
+    if (blocking) throw new ConvexError(duplicateSubmissionMessage(blocking.status));
+    // Each run can cost model tokens, so one account cannot run without bound.
+    for (const name of ["runsPerMinute", "runsPerDay"] as const) {
+      const limit = await limiter.limit(ctx, name, { key: thread.userId });
+      if (!limit.ok) {
+        const minutes = Math.max(1, Math.ceil(limit.retryAfter / 60_000));
+        throw new ConvexError(
+          `You've reached the request limit. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`,
+        );
+      }
+    }
 
     // Reap a run an interrupted action left behind, so one crash doesn't lock
     // the conversation permanently.
@@ -49,6 +60,7 @@ export const startRun = internalMutation({
       .filter((q) => q.eq(q.field("role"), "user"))
       .first();
     const runId = await ctx.db.insert("agentRuns", {
+      userId: thread.userId,
       threadId,
       prompt: text,
       status: "running",
@@ -74,6 +86,7 @@ export const startRun = internalMutation({
         : text.replace(/\s+/g, " ").slice(0, 64).trim() || "New conversation";
     await ctx.db.patch(threadId, { title, updatedAt: now });
     await ctx.db.insert("auditEvents", {
+      userId: thread.userId,
       actor: "user",
       action: "run.started",
       subject: text.slice(0, 120),
@@ -126,7 +139,10 @@ export const startExecution = internalMutation({
     requiresApproval: v.boolean(),
   },
   handler: async (ctx, args) => {
+    const run = await ctx.db.get(args.runId);
+    if (!run) throw new Error("Run not found.");
     return await ctx.db.insert("executions", {
+      userId: run.userId,
       runId: args.runId,
       stepIndex: args.stepIndex,
       tool: args.tool,
@@ -161,6 +177,7 @@ export const finishExecution = internalMutation({
     await ctx.db.patch(executionId, { ...patch, completedAt: now });
     if (patch.status === "succeeded" || patch.status === "failed") {
       await ctx.db.insert("auditEvents", {
+        userId: execution.userId,
         actor: "agent",
         action: patch.status === "succeeded" ? "tool.succeeded" : "tool.failed",
         subject: execution.tool,
@@ -235,6 +252,7 @@ export const requestCancel = internalMutation({
     const approval = await ctx.db
       .query("approvals")
       .withIndex("by_run", (q) => q.eq("runId", runId))
+      .order("desc")
       .first();
     if (approval && approval.status === "pending") {
       await ctx.db.patch(approval._id, {
@@ -263,6 +281,7 @@ export const requestCancel = internalMutation({
       createdAt: now,
     });
     await ctx.db.insert("auditEvents", {
+      userId: run.userId,
       actor: "user",
       action: "run.cancelled",
       subject: run.prompt.slice(0, 120),
@@ -323,6 +342,7 @@ export const stopRun = internalMutation({
     }
 
     await ctx.db.insert("auditEvents", {
+      userId: run.userId,
       actor: "user",
       action: "run.cancelled",
       subject: run.prompt.slice(0, 120),
@@ -347,24 +367,21 @@ export const pauseForApproval = internalMutation({
     const run = await ctx.db.get(args.runId);
     if (!run) throw new Error("Run not found.");
     const now = Date.now();
-    const existing = await ctx.db
-      .query("approvals")
-      .withIndex("by_run", (q) => q.eq("runId", args.runId))
-      .first();
-    let approvalId = existing?._id;
-    if (!approvalId) {
-      const execution = await ctx.db.get(args.executionId);
-      approvalId = await ctx.db.insert("approvals", {
-        runId: args.runId,
-        executionId: args.executionId,
-        tool: execution?.tool ?? "unknown",
-        args: execution?.args ?? {},
-        title: args.title,
-        detail: args.detail,
-        status: "pending",
-        requestedAt: now,
-      });
-    }
+    // Always a new approval. Reusing the run's earlier one would treat a second
+    // sensitive step as already approved.
+    const execution = await ctx.db.get(args.executionId);
+    if (!execution) throw new Error("Execution not found.");
+    const approvalId = await ctx.db.insert("approvals", {
+      userId: run.userId,
+      runId: args.runId,
+      executionId: args.executionId,
+      tool: execution.tool,
+      args: execution.args,
+      title: args.title,
+      detail: args.detail,
+      status: "pending",
+      requestedAt: now,
+    });
     await ctx.db.patch(args.runId, {
       status: "awaiting_approval",
       nextStep: args.stepIndex,
@@ -378,6 +395,7 @@ export const pauseForApproval = internalMutation({
       createdAt: now,
     });
     await ctx.db.insert("auditEvents", {
+      userId: run.userId,
       actor: "agent",
       action: "approval.requested",
       subject: args.title,
@@ -402,7 +420,7 @@ export const completeRun = internalMutation({
   },
   handler: async (ctx, { runId, summary, suggestions, turns, provider, messageId }) => {
     const run = await ctx.db.get(runId);
-    if (!run || run.status === "completed" || run.status === "failed") return;
+    if (!run || ["completed", "failed", "cancelled"].includes(run.status)) return;
     const now = Date.now();
     await ctx.db.patch(runId, {
       status: "completed",
@@ -434,6 +452,7 @@ export const completeRun = internalMutation({
       });
     }
     await ctx.db.insert("auditEvents", {
+      userId: run.userId,
       actor: "agent",
       action: "run.completed",
       subject: run.prompt.slice(0, 120),
@@ -456,7 +475,7 @@ export const failRun = internalMutation({
   },
   handler: async (ctx, { runId, error, userMessage, errorCode, turns, provider }) => {
     const run = await ctx.db.get(runId);
-    if (!run || run.status === "completed" || run.status === "failed") return;
+    if (!run || ["completed", "failed", "cancelled"].includes(run.status)) return;
     const now = Date.now();
     await ctx.db.patch(runId, {
       status: "failed",
@@ -475,6 +494,7 @@ export const failRun = internalMutation({
       createdAt: now,
     });
     await ctx.db.insert("auditEvents", {
+      userId: run.userId,
       actor: "agent",
       action: "run.failed",
       subject: run.prompt.slice(0, 120),
@@ -486,10 +506,23 @@ export const failRun = internalMutation({
   },
 });
 
-export const markRunning = internalMutation({
+/**
+ * Moves an approved run back to running, once. The check and the write are one
+ * transaction, so a double click or a second tab gets `false` and stops.
+ */
+export const claimResume = internalMutation({
   args: { runId: v.id("agentRuns") },
   handler: async (ctx, { runId }) => {
-    await ctx.db.patch(runId, { status: "running" });
+    const run = await ctx.db.get(runId);
+    if (!run || run.status !== "awaiting_approval") return false;
+    const approval = await ctx.db
+      .query("approvals")
+      .withIndex("by_run", (q) => q.eq("runId", runId))
+      .order("desc")
+      .first();
+    if (approval?.status !== "approved") return false;
+    await ctx.db.patch(runId, { status: "running", activity: "Running the approved action…" });
+    return true;
   },
 });
 
@@ -512,6 +545,7 @@ export const resumeState = internalQuery({
     const approval = await ctx.db
       .query("approvals")
       .withIndex("by_run", (q) => q.eq("runId", runId))
+      .order("desc")
       .first();
     const execution = approval ? await ctx.db.get(approval.executionId) : null;
     return { run, approval, execution };

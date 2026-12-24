@@ -130,7 +130,13 @@ export function toAgentError(error: unknown, fallback: AgentErrorCode = "interna
     });
   }
 
-  const message = error instanceof Error ? error.message : String(error ?? "Unexpected error.");
+  const data = (error as { data?: unknown } | null)?.data;
+  const message =
+    typeof data === "string"
+      ? data
+      : error instanceof Error
+        ? error.message
+        : String(error ?? "Unexpected error.");
   return new AgentError({ code: fallback, message, cause: error });
 }
 
@@ -159,7 +165,7 @@ export async function delay(ms: number): Promise<void> {
 export function userMessageFor(error: AgentError): string {
   switch (error.code) {
     case "provider_unconfigured":
-      return "No language model is configured, so I can only run the built-in patterns. Set `OPENAI_API_KEY` on the Convex deployment to enable natural-language planning.";
+      return "No language model is set up on this server yet, so I can only handle the built-in requests.";
     case "provider_rejected":
       return `The model provider rejected the request${
         error.status ? ` (HTTP ${error.status})` : ""

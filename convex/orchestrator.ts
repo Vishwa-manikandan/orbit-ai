@@ -1,14 +1,15 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, type ActionCtx } from "./_generated/server";
+import { requireUserId } from "./lib/authz";
 import { runAgentLoop, type LoopOutcome, type PlannerFn, type StepOutcome } from "./lib/agentLoop";
 import { backoffMs, delay, toAgentError, userMessageFor } from "./lib/errors";
 import { llmDecisionWithRetry } from "./lib/llmPlanner";
 import { resolvePlanner, type PlannerProvider } from "./lib/llmProvider";
 import { plannerFallbackMessage, rulesPlanner } from "./lib/planner";
 import { decideTool, policyFromEnv } from "./lib/policy";
-import { getTool, validateStep } from "./lib/tools";
+import { getTool, NOT_CONNECTED_MESSAGE, validateStep } from "./lib/tools";
 import type {
   AgentDecision,
   PlanStep,
@@ -37,22 +38,28 @@ function providerLabel(provider: PlannerProvider): string {
   return provider.kind === "llm" ? `llm:${provider.config.model}` : "rules";
 }
 
-function makePort(ctx: ActionCtx, runId: Id<"agentRuns">): WorkspacePort {
+function makePort(
+  ctx: ActionCtx,
+  userId: Id<"users">,
+  runId: Id<"agentRuns">,
+  approvedAt = 0,
+): WorkspacePort {
   return {
-    searchMail: (input) => ctx.runQuery(internal.workspace.searchMail, input),
-    getMailThread: (id) => ctx.runQuery(internal.workspace.getMailThread, { id }),
+    searchMail: (input) => ctx.runQuery(internal.workspace.searchMail, { ...input, userId }),
+    getMailThread: (id) => ctx.runQuery(internal.workspace.getMailThread, { id, userId }),
     createDraft: (input) =>
       ctx.runMutation(internal.workspace.createDraft, {
         ...input,
-        runId: runId as string,
+        userId,
+        runId,
       }),
-    getDraft: (id) => ctx.runQuery(internal.workspace.getDraft, { id }),
-    resolveDraft: (id) => ctx.runQuery(internal.workspace.resolveDraft, { draftId: id }),
-    sendDraft: (id) => ctx.runMutation(internal.workspace.sendDraft, { id }),
-    listEvents: (input) => ctx.runQuery(internal.workspace.listEvents, input),
-    getEvent: (id) => ctx.runQuery(internal.workspace.getEvent, { id }),
-    createFollowUp: (input) => ctx.runMutation(internal.workspace.createFollowUp, input),
-    listFollowUps: () => ctx.runQuery(internal.workspace.listFollowUps, {}),
+    getDraft: (id) => ctx.runQuery(internal.workspace.getDraft, { id, userId }),
+    resolveDraft: (id) => ctx.runQuery(internal.workspace.resolveDraft, { draftId: id, userId }),
+    sendDraft: (id) => ctx.runAction(internal.google.sendDraft, { draftId: id, userId, approvedAt }),
+    listEvents: (input) => ctx.runQuery(internal.workspace.listEvents, { ...input, userId }),
+    getEvent: (id) => ctx.runQuery(internal.workspace.getEvent, { id, userId }),
+    createFollowUp: (input) => ctx.runMutation(internal.workspace.createFollowUp, { ...input, userId }),
+    listFollowUps: () => ctx.runQuery(internal.workspace.listFollowUps, { userId }),
   };
 }
 
@@ -120,6 +127,12 @@ async function runTool(
   context: ToolContext,
   maxAttempts: number,
 ): Promise<{ result: ToolResult; attempts: number; error?: ReturnType<typeof toAgentError> }> {
+  if (tool.category === "email" && context.mailConnected === false) {
+    return {
+      result: { ok: true, summary: NOT_CONNECTED_MESSAGE, data: { connected: false } },
+      attempts: 1,
+    };
+  }
   const attemptsAllowed = tool.sideEffect ? 1 : maxAttempts;
   let attempts = 0;
   let lastError = toAgentError(new Error("Tool did not run."), "tool_failed");
@@ -244,8 +257,27 @@ function makePlanner(
   };
 }
 
-function makeExecutor(ctx: ActionCtx, runId: Id<"agentRuns">) {
-  const port = makePort(ctx, runId);
+type Identity = { userName: string; timeZone: string; mailConnected: boolean };
+
+async function loadIdentity(ctx: ActionCtx, userId: Id<"users">): Promise<Identity> {
+  const profile: { name: string; timeZone: string } = await ctx.runQuery(internal.users.profile, {
+    userId,
+  });
+  const connection = await ctx.runQuery(internal.google.connectionFor, { userId });
+  return {
+    userName: profile.name,
+    timeZone: profile.timeZone,
+    mailConnected: connection !== null,
+  };
+}
+
+function makeExecutor(
+  ctx: ActionCtx,
+  userId: Id<"users">,
+  runId: Id<"agentRuns">,
+  identity: Identity,
+) {
+  const port = makePort(ctx, userId, runId);
   const policy = policyFromEnv(env());
 
   return async (step: PlanStep, stepIndex: number): Promise<StepOutcome> => {
@@ -325,7 +357,7 @@ function makeExecutor(ctx: ActionCtx, runId: Id<"agentRuns">) {
       };
     }
 
-    const toolContext: ToolContext = { port, now: Date.now(), runId: runId as string };
+    const toolContext: ToolContext = { port, now: Date.now(), runId: runId as string, ...identity };
 
     if (permission.decision === "approval") {
       let copy = {
@@ -456,13 +488,18 @@ async function loadContext(
   threadId: Id<"threads">,
   runId: Id<"agentRuns">,
   prompt: string,
+  userId: Id<"users">,
+  identity: Identity,
 ): Promise<PlannerContext> {
   const contextRaw = await ctx.runQuery(internal.workspace.getAgentContext, {
+    userId,
     threadId,
     runId,
   });
   return {
     now: contextRaw.now,
+    timeZone: identity.timeZone,
+    mailConnected: identity.mailConnected,
     prompt,
     recentMessages: contextRaw.recentMessages,
     mail: contextRaw.mail,
@@ -507,8 +544,8 @@ type RunResult = { runId: Id<"agentRuns">; status: RunStatus };
 
 function validateText(raw: string): string {
   const text = raw.trim();
-  if (!text) throw new Error("Message cannot be empty.");
-  if (text.length > 4000) throw new Error("Message is too long (4000 character limit).");
+  if (!text) throw new ConvexError("Message cannot be empty.");
+  if (text.length > 4000) throw new ConvexError("Message is too long (4000 character limit).");
   return text;
 }
 
@@ -520,10 +557,16 @@ function validateText(raw: string): string {
 async function executeConversation(
   ctx: ActionCtx,
   {
+    userId,
     threadId,
     text,
     announceUserMessage = true,
-  }: { threadId: Id<"threads">; text: string; announceUserMessage?: boolean },
+  }: {
+    userId: Id<"users">;
+    threadId: Id<"threads">;
+    text: string;
+    announceUserMessage?: boolean;
+  },
 ): Promise<RunResult> {
   const provider = resolvePlanner(env());
   const started: { runId: Id<"agentRuns"> } = await ctx.runMutation(internal.agent.startRun, {
@@ -535,12 +578,13 @@ async function executeConversation(
   const runId = started.runId;
 
   try {
-    const context = await loadContext(ctx, threadId, runId, text);
+    const identity = await loadIdentity(ctx, userId);
+    const context = await loadContext(ctx, threadId, runId, text, userId, identity);
     const sink = createSink(ctx, runId, threadId);
     const stopped = makeStopSignal(ctx, runId);
     const outcome = await runAgentLoop({
       planner: makePlanner(runId, provider, sink, stopped),
-      executeStep: makeExecutor(ctx, runId),
+      executeStep: makeExecutor(ctx, userId, runId, identity),
       context,
       maxTurns: MAX_TURNS,
       maxStepsPerTurn: MAX_STEPS_PER_TURN,
@@ -567,30 +611,29 @@ async function executeConversation(
 }
 
 export const sendMessage = action({
-  args: { threadId: v.id("threads"), text: v.string(), sessionId: v.string() },
+  args: { threadId: v.id("threads"), text: v.string() },
   returns: v.object({ runId: v.id("agentRuns"), status: runStatusResult }),
-  handler: async (ctx, { threadId, text, sessionId }): Promise<RunResult> => {
+  handler: async (ctx, { threadId, text }): Promise<RunResult> => {
+    const userId = await requireUserId(ctx);
     const message = validateText(text);
     // Authorization before anything is written.
-    await ctx.runQuery(internal.ownership.assertThreadAccess, { threadId, sessionId });
-    return executeConversation(ctx, { threadId, text: message });
+    await ctx.runQuery(internal.ownership.assertThreadAccess, { threadId, userId });
+    return executeConversation(ctx, { userId, threadId, text: message });
   },
 });
 
 /** Re-plans an existing user message after discarding its answer(s). */
 export const regenerate = action({
-  args: { messageId: v.id("messages"), sessionId: v.string() },
+  args: { messageId: v.id("messages") },
   returns: v.object({ runId: v.id("agentRuns"), status: runStatusResult }),
-  handler: async (ctx, { messageId, sessionId }): Promise<RunResult> => {
+  handler: async (ctx, { messageId }): Promise<RunResult> => {
+    const userId = await requireUserId(ctx);
     const prepared = await ctx.runMutation(internal.messages.prepareRegenerate, {
       messageId,
-      sessionId,
-    });
-    await ctx.runQuery(internal.ownership.assertThreadAccess, {
-      threadId: prepared.threadId,
-      sessionId,
+      userId,
     });
     return executeConversation(ctx, {
+      userId,
       threadId: prepared.threadId,
       text: prepared.text,
       announceUserMessage: false,
@@ -600,20 +643,18 @@ export const regenerate = action({
 
 /** Rewrites a user message, discards the replies after it, and re-runs it. */
 export const editMessage = action({
-  args: { messageId: v.id("messages"), text: v.string(), sessionId: v.string() },
+  args: { messageId: v.id("messages"), text: v.string() },
   returns: v.object({ runId: v.id("agentRuns"), status: runStatusResult }),
-  handler: async (ctx, { messageId, text, sessionId }): Promise<RunResult> => {
+  handler: async (ctx, { messageId, text }): Promise<RunResult> => {
+    const userId = await requireUserId(ctx);
     const message = validateText(text);
     const prepared = await ctx.runMutation(internal.messages.editUserMessage, {
       messageId,
       text: message,
-      sessionId,
-    });
-    await ctx.runQuery(internal.ownership.assertThreadAccess, {
-      threadId: prepared.threadId,
-      sessionId,
+      userId,
     });
     return executeConversation(ctx, {
+      userId,
       threadId: prepared.threadId,
       text: prepared.text,
       announceUserMessage: false,
@@ -622,24 +663,27 @@ export const editMessage = action({
 });
 
 export const resumeRun = action({
-  args: { runId: v.id("agentRuns"), sessionId: v.string() },
+  args: { runId: v.id("agentRuns") },
   returns: v.object({ status: runStatusResult }),
-  handler: async (ctx, { runId, sessionId }): Promise<{ status: RunStatus }> => {
-    await ctx.runQuery(internal.ownership.assertRunAccess, { runId, sessionId });
+  handler: async (ctx, { runId }): Promise<{ status: RunStatus }> => {
+    const userId = await requireUserId(ctx);
+    await ctx.runQuery(internal.ownership.assertRunAccess, { runId, userId });
 
     const state = await ctx.runQuery(internal.agent.resumeState, { runId });
-    if (!state) throw new Error("Run not found.");
+    if (!state) throw new ConvexError("Run not found.");
     const { run, approval, execution } = state;
     if (run.status !== "awaiting_approval") {
       return { status: run.status };
     }
     if (!approval || approval.status !== "approved") {
-      throw new Error("This step still needs approval.");
+      throw new ConvexError("This step still needs approval.");
     }
-    if (!execution) throw new Error("Pending execution not found.");
+    if (!execution) throw new ConvexError("Pending execution not found.");
 
-    await ctx.runMutation(internal.agent.markRunning, { runId });
-    const port = makePort(ctx, runId);
+    const claimed: boolean = await ctx.runMutation(internal.agent.claimResume, { runId });
+    if (!claimed) return { status: "running" as const };
+    const identity = await loadIdentity(ctx, userId);
+    const port = makePort(ctx, userId, runId, approval.requestedAt);
 
     if (execution.status === "awaiting_approval") {
       const tool = getTool(execution.tool);
@@ -681,7 +725,7 @@ export const resumeRun = action({
         });
         return { status: "failed" as const };
       }
-      const toolContext: ToolContext = { port, now: Date.now(), runId: runId as string };
+      const toolContext: ToolContext = { port, now: Date.now(), runId: runId as string, ...identity };
       const startedAt = Date.now();
       // Never retry an approved outbound action automatically.
       const { result, attempts } = await runTool(tool, validation.args, toolContext, 1);
@@ -727,13 +771,13 @@ export const resumeRun = action({
       const startIndex =
         executions.reduce((max, item) => Math.max(max, item.stepIndex + 1), 0) || 0;
 
-      const context = await loadContext(ctx, run.threadId, runId, run.prompt);
+      const context = await loadContext(ctx, run.threadId, runId, run.prompt, userId, identity);
       const provider = resolvePlanner(env());
       const sink = createSink(ctx, runId, run.threadId);
       const stopped = makeStopSignal(ctx, runId);
       const outcome = await runAgentLoop({
         planner: makePlanner(runId, provider, sink, stopped),
-        executeStep: makeExecutor(ctx, runId),
+        executeStep: makeExecutor(ctx, userId, runId, identity),
         context,
         startIndex,
         maxTurns: MAX_TURNS,
@@ -766,10 +810,11 @@ export const resumeRun = action({
  * notices the flag on its next step or stream chunk and stops itself.
  */
 export const cancelRun = action({
-  args: { runId: v.id("agentRuns"), sessionId: v.string() },
+  args: { runId: v.id("agentRuns") },
   returns: v.object({ status: runStatusResult }),
-  handler: async (ctx, { runId, sessionId }): Promise<{ status: RunStatus }> => {
-    await ctx.runQuery(internal.ownership.assertRunAccess, { runId, sessionId });
+  handler: async (ctx, { runId }): Promise<{ status: RunStatus }> => {
+    const userId = await requireUserId(ctx);
+    await ctx.runQuery(internal.ownership.assertRunAccess, { runId, userId });
     const result = await ctx.runMutation(internal.agent.requestCancel, { runId });
     return { status: result.status };
   },

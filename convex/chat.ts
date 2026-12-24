@@ -1,13 +1,14 @@
 import { v } from "convex/values";
 import { query } from "./_generated/server";
-import { ownsThread, resolvePrincipal } from "./lib/authz";
+import { requireUserId } from "./lib/authz";
 
 export const getThread = query({
-  args: { threadId: v.id("threads"), sessionId: v.string() },
-  handler: async (ctx, { threadId, sessionId }) => {
+  args: { threadId: v.id("threads") },
+  handler: async (ctx, { threadId }) => {
+    const userId = await requireUserId(ctx);
     const thread = await ctx.db.get(threadId);
     // Missing and not-yours look the same from the outside: no data leak.
-    if (!thread || !ownsThread(thread, resolvePrincipal(sessionId))) return null;
+    if (!thread || thread.userId !== userId) return null;
 
     const messages = await ctx.db
       .query("messages")
@@ -49,14 +50,15 @@ export const getThread = query({
           createdAt: number;
           completedAt?: number;
         }[];
-        approval: {
+        /** One run can ask more than once, for example to send two drafts. */
+        approvals: {
           id: string;
           title: string;
           detail: string;
           status: "pending" | "approved" | "rejected";
           requestedAt: number;
           decidedAt?: number;
-        } | null;
+        }[];
       }
     > = {};
 
@@ -69,10 +71,10 @@ export const getThread = query({
         .withIndex("by_run", (q) => q.eq("runId", runId))
         .order("asc")
         .collect();
-      const approval = await ctx.db
+      const approvals = await ctx.db
         .query("approvals")
         .withIndex("by_run", (q) => q.eq("runId", runId))
-        .first();
+        .collect();
       runs[runId] = {
         run: {
           id: run._id,
@@ -105,22 +107,20 @@ export const getThread = query({
           createdAt: e.createdAt,
           completedAt: e.completedAt,
         })),
-        approval: approval
-          ? {
-              id: approval._id,
-              title: approval.title,
-              detail: approval.detail,
-              status: approval.status,
-              requestedAt: approval.requestedAt,
-              decidedAt: approval.decidedAt,
-            }
-          : null,
+        approvals: approvals.map((approval) => ({
+          id: approval._id,
+          title: approval.title,
+          detail: approval.detail,
+          status: approval.status,
+          requestedAt: approval.requestedAt,
+          decidedAt: approval.decidedAt,
+        })),
       };
     }
 
     const pendingApprovals = Object.values(runs)
-      .map((r) => r.approval)
-      .filter((a): a is NonNullable<typeof a> => Boolean(a && a.status === "pending"));
+      .flatMap((r) => r.approvals)
+      .filter((a) => a.status === "pending");
 
     return { thread, messages, runs, pendingApprovals };
   },

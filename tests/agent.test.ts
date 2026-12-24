@@ -178,8 +178,7 @@ describe("rules planner", () => {
     // Without a model behind the patterns, say so instead of implying the
     // request was understood.
     const message = plannerFallbackMessage(plan, false);
-    expect(message).toMatch(/No language model is configured/i);
-    expect(message).toContain("OPENAI_API_KEY");
+    expect(message).toMatch(/no language model is set up/i);
     expect(message).toMatch(/inbox, calendar, and follow-ups/i);
 
     // With a model configured, the guidance stands on its own.

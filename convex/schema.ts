@@ -30,17 +30,57 @@ export const planStep = v.object({
 });
 
 export default defineSchema({
+  users: defineTable({
+    /** Unset until onboarding is finished. */
+    name: v.optional(v.string()),
+    timeZone: v.optional(v.string()),
+    onboardedAt: v.optional(v.number()),
+  }),
+
+  /** A connected Google account. Tokens are AES-GCM encrypted, bound to the user. */
+  connections: defineTable({
+    userId: v.id("users"),
+    email: v.string(),
+    refreshToken: v.string(),
+    accessToken: v.string(),
+    accessTokenExpiresAt: v.number(),
+    status: v.union(v.literal("active"), v.literal("needs_reconnect")),
+    connectedAt: v.number(),
+    /** Set while a sync holds the lock; a stale value expires. */
+    syncStartedAt: v.optional(v.number()),
+    lastSyncedAt: v.optional(v.number()),
+    lastError: v.optional(v.string()),
+  })
+    .index("by_user", ["userId"])
+    .index("by_status", ["status"]),
+
+  /** One-time OAuth state. Only a hash is stored, and only its user can redeem it. */
+  oauthStates: defineTable({
+    userId: v.id("users"),
+    stateHash: v.string(),
+    codeVerifier: v.string(),
+    expiresAt: v.number(),
+  })
+    .index("by_hash", ["stateHash"])
+    .index("by_expiry", ["expiresAt"]),
+
+  /** Account email kept locally when no mail provider is set. Never used in production. */
+  devEmails: defineTable({
+    to: v.string(),
+    subject: v.string(),
+    text: v.string(),
+    createdAt: v.number(),
+  }).index("by_to", ["to"]),
+
   threads: defineTable({
     title: v.string(),
-    /** Session that owns this conversation. Absent only on pre-ownership rows. */
-    ownerId: v.optional(v.string()),
+    userId: v.id("users"),
     /** Set when the user archives the conversation; cleared when restored. */
     archivedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
-    .index("by_updatedAt", ["updatedAt"])
-    .index("by_owner", ["ownerId", "updatedAt"]),
+.index("by_user", ["userId", "updatedAt"]),
 
   messages: defineTable({
     threadId: v.id("threads"),
@@ -54,6 +94,7 @@ export default defineSchema({
   }).index("by_thread", ["threadId", "createdAt"]),
 
   agentRuns: defineTable({
+    userId: v.id("users"),
     threadId: v.id("threads"),
     prompt: v.string(),
     status: runStatus,
@@ -66,12 +107,6 @@ export default defineSchema({
     activity: v.optional(v.string()),
     /** Follow-up prompts (clarification options) offered with the answer. */
     suggestions: v.optional(v.array(v.string())),
-    /**
-     * Legacy flag from when a provider failure fell back to the patterns. Runs
-     * now fail with a retryable error instead; the field stays so rows written
-     * before that change still read cleanly.
-     */
-    degraded: v.optional(v.boolean()),
     /** Structured failure code for the trace and the activity page. */
     errorCode: v.optional(v.string()),
     /** Planner turns used by this run. */
@@ -82,9 +117,10 @@ export default defineSchema({
     completedAt: v.optional(v.number()),
   })
     .index("by_thread", ["threadId", "createdAt"])
-    .index("by_status", ["status"]),
+    .index("by_user", ["userId", "createdAt"]),
 
   executions: defineTable({
+    userId: v.id("users"),
     runId: v.id("agentRuns"),
     stepIndex: v.number(),
     tool: v.string(),
@@ -98,9 +134,12 @@ export default defineSchema({
     attempts: v.optional(v.number()),
     createdAt: v.number(),
     completedAt: v.optional(v.number()),
-  }).index("by_run", ["runId", "stepIndex"]),
+  })
+    .index("by_run", ["runId", "stepIndex"])
+    .index("by_user", ["userId", "createdAt"]),
 
   approvals: defineTable({
+    userId: v.id("users"),
     runId: v.id("agentRuns"),
     executionId: v.id("executions"),
     tool: v.string(),
@@ -112,30 +151,37 @@ export default defineSchema({
     decidedAt: v.optional(v.number()),
     note: v.optional(v.string()),
   })
-    .index("by_status", ["status", "requestedAt"])
+    .index("by_user_status", ["userId", "status", "requestedAt"])
     .index("by_run", ["runId"]),
 
   auditEvents: defineTable({
+    userId: v.id("users"),
     actor: v.string(),
     action: v.string(),
     subject: v.string(),
     subjectId: v.optional(v.string()),
     detail: v.optional(v.string()),
     createdAt: v.number(),
-  }).index("by_createdAt", ["createdAt"]),
+  }).index("by_user", ["userId", "createdAt"]),
 
-  // Mock integration data. In production these tables are replaced by the
-  // Gmail and Google Calendar adapters described in the README.
+  /** Recent Gmail inbox threads, synced per user. */
   mailThreads: defineTable({
+    userId: v.id("users"),
     externalId: v.string(),
+    /** Gmail's change marker: an unchanged thread is not downloaded again. */
+    historyId: v.string(),
     from: v.string(),
     fromEmail: v.string(),
+    replyTo: v.string(),
     subject: v.string(),
     snippet: v.string(),
     unread: v.boolean(),
     needsAttention: v.boolean(),
     labels: v.array(v.string()),
     receivedAt: v.number(),
+    lastMessageId: v.optional(v.string()),
+    references: v.optional(v.string()),
+    /** Oldest first. */
     messages: v.array(
       v.object({
         from: v.string(),
@@ -144,41 +190,55 @@ export default defineSchema({
       }),
     ),
   })
-    .index("by_receivedAt", ["receivedAt"])
-    .index("by_externalId", ["externalId"]),
+    .index("by_user", ["userId", "receivedAt"])
+    .index("by_external", ["userId", "externalId"]),
 
   drafts: defineTable({
+    userId: v.id("users"),
     mailThreadId: v.id("mailThreads"),
     subject: v.string(),
     body: v.string(),
-    status: v.union(v.literal("draft"), v.literal("sent")),
+    /**
+     * `sending` is claimed before Gmail is called. `uncertain` means the call
+     * was made but its outcome is unknown, so it is never retried by itself.
+     */
+    status: v.union(
+      v.literal("draft"),
+      v.literal("sending"),
+      v.literal("sent"),
+      v.literal("uncertain"),
+    ),
     createdAt: v.number(),
+    updatedAt: v.number(),
     sentAt: v.optional(v.number()),
     runId: v.optional(v.id("agentRuns")),
-  }).index("by_status", ["status", "createdAt"]),
+  })
+    .index("by_user_status", ["userId", "status", "createdAt"])
+    .index("by_mail_thread", ["mailThreadId"]),
 
   calendarEvents: defineTable({
-    externalId: v.string(),
+    userId: v.id("users"),
+    source: v.union(v.literal("google"), v.literal("orbit")),
+    externalId: v.optional(v.string()),
     title: v.string(),
     start: v.number(),
     end: v.number(),
+    allDay: v.boolean(),
     location: v.string(),
     attendees: v.array(v.object({ name: v.string(), email: v.string() })),
     description: v.string(),
     agenda: v.optional(v.array(v.string())),
-  }).index("by_start", ["start"]),
+  })
+    .index("by_user", ["userId", "start"])
+    .index("by_external", ["userId", "externalId"]),
 
   tasks: defineTable({
+    userId: v.id("users"),
     title: v.string(),
     status: v.union(v.literal("open"), v.literal("done")),
     dueAt: v.optional(v.number()),
     source: v.optional(v.string()),
     createdAt: v.number(),
     completedAt: v.optional(v.number()),
-  }).index("by_status", ["status", "createdAt"]),
-
-  appMeta: defineTable({
-    key: v.string(),
-    seededAt: v.number(),
-  }).index("by_key", ["key"]),
+  }).index("by_user_status", ["userId", "status", "createdAt"]),
 });
