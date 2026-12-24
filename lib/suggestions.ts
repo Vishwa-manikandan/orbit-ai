@@ -1,22 +1,14 @@
+/** Requests the app offers. Each one has to work without a language model too. */
+export const prompts = {
+  triage: "What needs my attention?",
+  prepare: "Prepare me for my next meeting",
+  clashes: "Do I have any conflicts tomorrow?",
+  followUps: "Show my open follow-ups",
+};
+
 export const suggestions = [
-  {
-    label: "Triage my inbox",
-    prompt: "What needs my attention?",
-    hint: "Search + summarize",
-  },
-  {
-    label: "Prep my next meeting",
-    prompt: "Prepare me for my next meeting",
-    hint: "Calendar + email",
-  },
-  {
-    label: "Draft a reply",
-    prompt: "Draft a reply to Sarah saying I'll share the launch deck tomorrow",
-    hint: "Creates a draft",
-  },
-  {
-    label: "Check for conflicts",
-    prompt: "Do I have any conflicts tomorrow?",
-    hint: "Calendar overlap",
-  },
+  { label: "Triage my inbox", prompt: prompts.triage },
+  { label: "Prepare my next meeting", prompt: prompts.prepare },
+  { label: "Check for clashes", prompt: prompts.clashes },
+  { label: "List my follow-ups", prompt: prompts.followUps },
 ];

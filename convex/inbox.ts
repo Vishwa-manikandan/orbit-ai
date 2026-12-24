@@ -1,6 +1,6 @@
 import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
-import { mutation, query, type QueryCtx } from "./_generated/server";
+import { internalMutation, mutation, query, type QueryCtx } from "./_generated/server";
 import { owned, requireUserId } from "./lib/authz";
 
 export const list = query({
@@ -41,7 +41,6 @@ export const get = query({
       id: doc._id,
       from: doc.from,
       fromEmail: doc.fromEmail,
-      replyTo: doc.replyTo,
       subject: doc.subject,
       needsAttention: doc.needsAttention,
       messages: doc.messages,
@@ -49,6 +48,7 @@ export const get = query({
         .filter((draft) => draft.status !== "sent")
         .map((draft) => ({
           id: draft._id,
+          to: draft.to,
           subject: draft.subject,
           body: draft.body,
           status: draft.status,
@@ -76,6 +76,46 @@ async function assertNotAwaitingApproval(
     throw new ConvexError("This draft is waiting for your approval. Decide that first.");
   }
 }
+
+/** An empty reply to write by hand. */
+export const startReply = mutation({
+  args: { threadId: v.id("mailThreads") },
+  handler: async (ctx, { threadId }) => {
+    const userId = await requireUserId(ctx);
+    const thread = owned(await ctx.db.get(threadId), userId, "Email");
+    const now = Date.now();
+    return ctx.db.insert("drafts", {
+      userId,
+      mailThreadId: threadId,
+      to: thread.replyTo,
+      subject: /^re:/i.test(thread.subject) ? thread.subject : `Re: ${thread.subject}`,
+      body: "",
+      status: "draft",
+      createdAt: now,
+      updatedAt: now,
+    });
+  },
+});
+
+/** Checked and recorded before a reply that you send yourself. */
+export const authorizeSend = internalMutation({
+  args: { userId: v.id("users"), draftId: v.id("drafts") },
+  handler: async (ctx, { userId, draftId }) => {
+    const draft = owned(await ctx.db.get(draftId), userId, "Draft");
+    await assertNotAwaitingApproval(ctx, userId, draftId);
+    if (!draft.body.trim()) throw new ConvexError("Write something before sending.");
+    const thread = await ctx.db.get(draft.mailThreadId);
+    await ctx.db.insert("auditEvents", {
+      userId,
+      actor: "user",
+      action: "email.send_requested",
+      subject: `Reply to ${thread?.from ?? "an email"}`,
+      subjectId: draftId,
+      detail: "Send pressed in the inbox.",
+      createdAt: Date.now(),
+    });
+  },
+});
 
 export const saveDraft = mutation({
   args: { draftId: v.id("drafts"), subject: v.string(), body: v.string() },

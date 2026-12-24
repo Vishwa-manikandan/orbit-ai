@@ -38,14 +38,14 @@ function pretty(value: unknown): string {
 
 export function ToolTrace({ entry }: { entry: RunEntry }) {
   const [open, setOpen] = useState(false);
-  const { run, executions, approval } = entry;
+  const { run, executions } = entry;
   const totalMs = executions.reduce((sum, e) => sum + (e.durationMs ?? 0), 0);
   const active = run.status === "running";
   const pending = run.status === "awaiting_approval";
 
   const label = executions.length
     ? executions.map((e) => toolLabel(e.tool)).join(" → ")
-    : run.plan.map((s) => toolLabel(s.tool)).join(" → ") || "No tools";
+    : run.plan.map((s) => toolLabel(s.tool)).join(" → ") || "No steps needed";
 
   return (
     <div
@@ -71,9 +71,9 @@ export function ToolTrace({ entry }: { entry: RunEntry }) {
             <Clock3 className="size-3 text-faint" />
           )}
         </span>
-        <span className="mono-label !text-[9px] !tracking-[0.14em]">Trace</span>
-        <span className="min-w-0 flex-1 truncate text-[11px] text-muted">{label}</span>
-        <span className="shrink-0 font-mono text-[9.5px] text-faint">
+        <span className="mono-label text-xs">Steps</span>
+        <span className="min-w-0 flex-1 truncate text-xs text-muted">{label}</span>
+        <span className="shrink-0 text-xs text-faint">
           {executions.length} step{executions.length === 1 ? "" : "s"}
           {totalMs > 0 ? ` · ${totalMs}ms` : ""}
         </span>
@@ -85,29 +85,15 @@ export function ToolTrace({ entry }: { entry: RunEntry }) {
       {open && (
         <div className="border-t border-line px-2.5 py-2.5">
           <div className="mb-2 flex flex-wrap items-center gap-1.5">
-            <span className="rounded border border-line bg-panel-2 px-1.5 py-0.5 font-mono text-[9px] text-faint">
-              planner: {run.provider}
+            <span className="rounded border border-line bg-panel-2 px-1.5 py-0.5 text-xs text-faint">
+              {run.provider.startsWith("llm:") ? `Model: ${run.provider.slice(4)}` : "Built-in planner"}
             </span>
-            <span className="rounded border border-line bg-panel-2 px-1.5 py-0.5 font-mono text-[9px] text-faint">
+            <span className="rounded border border-line bg-panel-2 px-1.5 py-0.5 text-xs text-faint">
               started {formatTime(run.createdAt)}
             </span>
             {typeof run.turns === "number" && run.turns > 0 && (
-              <span className="rounded border border-line bg-panel-2 px-1.5 py-0.5 font-mono text-[9px] text-faint">
-                turns {run.turns}
-              </span>
-            )}
-            {approval && (
-              <span
-                className={cn(
-                  "rounded border px-1.5 py-0.5 font-mono text-[9px]",
-                  approval.status === "approved"
-                    ? "border-mint/20 bg-mint/[0.06] text-mint"
-                    : approval.status === "rejected"
-                      ? "border-rose/20 bg-rose/[0.06] text-rose"
-                      : "border-amber/20 bg-amber/[0.06] text-amber",
-                )}
-              >
-                approval: {approval.status}
+              <span className="rounded border border-line bg-panel-2 px-1.5 py-0.5 text-xs text-faint">
+                {run.turns} turns
               </span>
             )}
           </div>
@@ -123,50 +109,49 @@ export function ToolTrace({ entry }: { entry: RunEntry }) {
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="text-[11.5px] font-medium text-fog">
+                      <span className="text-xs font-medium text-fog">
                         {toolLabel(step.tool)}
                       </span>
-                      <span className="font-mono text-[9px] text-faint">{step.tool}</span>
                       {execution?.durationMs !== undefined && (
-                        <span className="font-mono text-[9px] text-faint">
+                        <span className="text-xs text-faint">
                           {execution.durationMs}ms
                         </span>
                       )}
                       {(execution?.attempts ?? 1) > 1 && (
-                        <span className="font-mono text-[9px] text-amber">
+                        <span className="text-xs text-amber">
                           {execution?.attempts} attempts
                         </span>
                       )}
                     </div>
-                    <p className="mt-0.5 text-[10.5px] leading-relaxed text-faint">
+                    <p className="mt-0.5 text-xs leading-relaxed text-faint">
                       {step.rationale}
                     </p>
                     {execution?.summary && (
-                      <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-muted">
+                      <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted">
                         {execution.summary.replace(/\*\*/g, "")}
                       </p>
                     )}
                     {execution?.error && (
-                      <p className="mt-1 rounded border border-rose/20 bg-rose/[0.05] px-2 py-1 font-mono text-[10px] text-rose">
+                      <p className="mt-1 rounded border border-rose/20 bg-rose/[0.05] px-2 py-1 text-xs text-rose">
                         {execution.error}
                       </p>
                     )}
                     {execution && (execution.result !== undefined || execution.args !== undefined) && (
                       <div className="mt-1.5 flex flex-wrap gap-3">
                         <details className="group/details">
-                          <summary className="cursor-pointer font-mono text-[9.5px] text-faint hover:text-muted">
-                            arguments
+                          <summary className="cursor-pointer text-xs text-faint hover:text-muted">
+                            What was asked
                           </summary>
-                          <pre className="scrollbar-thin mt-1 max-h-40 overflow-auto rounded border border-line bg-canvas/70 p-2 font-mono text-[10px] leading-relaxed text-muted">
+                          <pre className="scrollbar-thin mt-1 max-h-40 overflow-auto rounded border border-line bg-canvas/70 p-2 text-xs leading-relaxed text-muted">
                             {pretty(execution.args)}
                           </pre>
                         </details>
                         {execution.result !== undefined && (
                           <details className="group/details">
-                            <summary className="cursor-pointer font-mono text-[9.5px] text-faint hover:text-muted">
-                              result
+                            <summary className="cursor-pointer text-xs text-faint hover:text-muted">
+                              What came back
                             </summary>
-                            <pre className="scrollbar-thin mt-1 max-h-40 overflow-auto rounded border border-line bg-canvas/70 p-2 font-mono text-[10px] leading-relaxed text-muted">
+                            <pre className="scrollbar-thin mt-1 max-h-40 overflow-auto rounded border border-line bg-canvas/70 p-2 text-xs leading-relaxed text-muted">
                               {pretty(execution.result)}
                             </pre>
                           </details>
@@ -178,16 +163,16 @@ export function ToolTrace({ entry }: { entry: RunEntry }) {
               );
             })}
             {run.plan.length === 0 && (
-              <p className="pl-4 text-[11px] text-faint">No tool steps in this run.</p>
+              <p className="pl-4 text-xs text-faint">No tool steps in this run.</p>
             )}
           </div>
 
           {run.error && (
             <div className="mt-2.5 rounded border border-rose/20 bg-rose/[0.05] px-2.5 py-2">
               <p className="mono-label !text-rose/80">
-                Run error{run.errorCode ? ` · ${run.errorCode}` : ""}
+                What went wrong
               </p>
-              <p className="mt-1 text-[11px] leading-relaxed text-rose">{run.error}</p>
+              <p className="mt-1 text-xs leading-relaxed text-rose">{run.error}</p>
             </div>
           )}
         </div>

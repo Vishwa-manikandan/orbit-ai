@@ -1,13 +1,13 @@
 "use client";
 
 import { Pencil, RefreshCw, ThumbsDown, ThumbsUp } from "lucide-react";
+import type { Id } from "@/convex/_generated/dataModel";
 import { formatTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { ChatMessage as ChatMessageType, RunEntry } from "@/lib/view-types";
 import { ApprovalCard } from "./approval-card";
-import { CopyButton } from "./markdown";
-import { Markdown } from "./markdown";
-import { OrbitMark } from "./orbit-mark";
+import { CopyButton, Markdown } from "./markdown";
+import { OrbitAvatar } from "./orbit-mark";
 import { ToolTrace } from "./tool-trace";
 
 export function ChatMessage({
@@ -44,10 +44,10 @@ export function ChatMessage({
   if (isUser) {
     return (
       <div className="group flex animate-fade-up flex-col items-end gap-1">
-        <div className="max-w-[85%] rounded-2xl rounded-br-md border border-line bg-panel-2 px-4 py-2.5 text-[14.5px] leading-relaxed whitespace-pre-wrap text-text">
+        <div className="max-w-[85%] rounded-3xl rounded-br-lg bg-ink px-4 py-2.5 text-[14.5px] leading-relaxed whitespace-pre-wrap text-ink-contrast">
           {message.content}
         </div>
-        <div className="flex h-7 items-center gap-0.5 pr-1 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100">
+        <div className="flex h-7 items-center gap-0.5 pr-1 transition pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-within:opacity-100">
           <CopyButton getText={() => message.content} label="Copy message" />
           {onEdit && !busy && (
             <button
@@ -55,36 +55,29 @@ export function ChatMessage({
               onClick={onEdit}
               aria-label="Edit message"
               title="Edit message"
-              className="flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[11.5px] text-muted transition hover:bg-hover hover:text-text"
+              className="flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted transition hover:bg-hover hover:text-text"
             >
               <Pencil className="size-3.5" strokeWidth={1.9} />
             </button>
           )}
-          <span className="ml-1 font-mono text-[10px] text-faint">{formatTime(message.createdAt)}</span>
+          <span className="ml-1 text-xs text-faint">{formatTime(message.createdAt)}</span>
         </div>
       </div>
     );
   }
 
-  const approval = entry?.approval;
+  const approval = entry?.approvals.find((item) => item.id === message.approvalId);
   const failed = entry?.run.status === "failed";
 
   return (
     <div className="flex animate-fade-up gap-3">
-      <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full border border-line bg-panel-2">
-        <OrbitMark className="size-4" />
-      </div>
+      <OrbitAvatar className="mt-0.5 size-8" />
 
       <div className="min-w-0 flex-1">
         <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="text-[13px] font-medium text-text">Orbit</span>
-          {entry && (
-            <span className="rounded-full border border-line px-1.5 py-px font-mono text-[9px] tracking-wide text-faint">
-              {entry.run.provider}
-            </span>
-          )}
-          <span className="font-mono text-[10px] text-faint">{formatTime(message.createdAt)}</span>
-          {failed && <span className="font-mono text-[10px] text-rose">run failed</span>}
+          <span className="text-xs text-faint">{formatTime(message.createdAt)}</span>
+          {failed && <span className="text-xs text-rose">stopped</span>}
         </div>
 
         <Markdown content={message.content} />
@@ -97,7 +90,7 @@ export function ChatMessage({
                 type="button"
                 onClick={() => onSelect?.(option)}
                 disabled={busy}
-                className="rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-left text-[12px] text-fog transition hover:border-amber/40 hover:text-text disabled:opacity-50"
+                className="rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-left text-[13px] text-fog transition hover:border-amber/40 hover:text-text disabled:opacity-50"
               >
                 {option}
               </button>
@@ -108,11 +101,13 @@ export function ChatMessage({
         {entry && <ToolTrace entry={entry} />}
 
         {showApproval !== false &&
-          message.approvalId &&
-          approval &&
-          approval.id === message.approvalId && (
+          entry && approval && (
             <ApprovalCard
-              approval={{ ...approval, runId: entry.run.id }}
+              approval={{
+                ...approval,
+                id: approval.id as Id<"approvals">,
+                runId: entry.run.id as Id<"agentRuns">,
+              }}
               onSendAgain={busy ? undefined : onSendAgain}
               className="mt-3 max-w-[620px]"
             />
@@ -121,7 +116,7 @@ export function ChatMessage({
         <div
           className={cn(
             "mt-2 flex h-8 items-center gap-0.5",
-            isLastAssistant ? "opacity-100" : "opacity-0 transition group-hover:opacity-100",
+            isLastAssistant ? "opacity-100" : "transition pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-within:opacity-100",
           )}
         >
           <CopyButton getText={() => message.content} label="Copy answer" />
@@ -161,7 +156,7 @@ export function ChatMessage({
               onClick={onRegenerate}
               aria-label="Regenerate answer"
               title="Regenerate answer"
-              className="flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[11.5px] text-muted transition hover:bg-hover hover:text-text"
+              className="flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted transition hover:bg-hover hover:text-text"
             >
               <RefreshCw className="size-3.5" strokeWidth={1.9} />
             </button>

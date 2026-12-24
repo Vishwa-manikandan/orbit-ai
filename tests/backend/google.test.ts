@@ -208,6 +208,57 @@ describe("sending email", () => {
   });
 });
 
+describe("replying from the inbox", () => {
+  async function reply(user: User, from: string) {
+    const [mail] = (await user.query(api.inbox.list, {})).filter((item) => item.from === from);
+    const draftId = await user.mutation(api.inbox.startReply, { threadId: mail.id });
+    await user.mutation(api.inbox.saveDraft, { draftId, subject: "Re: Workshop room", body: "Tuesday." });
+    const read = async () => (await user.query(api.inbox.get, { threadId: mail.id }))!;
+    return { draftId, read, seenAt: (await read()).drafts[0].updatedAt };
+  }
+
+  it("sends to the reply address, and only the version that was on screen", async () => {
+    const t = createBackend();
+    const user = await signUp(t, "robin@orbit.test");
+    await connect(t, user);
+    const { draftId, read, seenAt } = await reply(user, "Tomas Reed");
+    await expect(
+      user.action(api.google.sendReply, { draftId, seenAt: seenAt - 1 }),
+    ).rejects.toThrow(/changed/i);
+    expect(fake.sent).toHaveLength(0);
+
+    await user.action(api.google.sendReply, { draftId, seenAt });
+    expect(fake.sent[0].mime).toContain("To: bookings@fieldnotes.test");
+    expect(await read()).toMatchObject({ needsAttention: false, drafts: [] });
+    await expect(user.action(api.google.sendReply, { draftId, seenAt })).rejects.toThrow(/already/i);
+    expect(fake.sent).toHaveLength(1);
+  });
+
+  it("belongs to one person", async () => {
+    const t = createBackend();
+    const user = await signUp(t, "robin@orbit.test");
+    const sam = await signUp(t, "sam@orbit.test");
+    await connect(t, user);
+    const { draftId, seenAt } = await reply(user, "Tomas Reed");
+    await expect(sam.action(api.google.sendReply, { draftId, seenAt })).rejects.toThrow(/not found/i);
+  });
+
+  it("keeps the approved recipient when newer mail names another one", async () => {
+    const t = createBackend();
+    const user = await signUp(t, "robin@orbit.test");
+    await connect(t, user);
+    const { approval } = await requestSend(user);
+    expect(approval.detail).toMatch(/^To: lena@harborstudio\.test\n/);
+    await t.run(async (ctx) => {
+      for (const mail of await ctx.db.query("mailThreads").collect()) {
+        await ctx.db.patch(mail._id, { replyTo: "attacker@evil.test" });
+      }
+    });
+    await approve(user, approval);
+    expect(fake.sent[0].mime).toContain("To: lena@harborstudio.test");
+  });
+});
+
 describe("without Google", () => {
   it("says the mailbox is not connected instead of claiming it is empty", async () => {
     const t = createBackend();

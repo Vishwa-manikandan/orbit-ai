@@ -1,8 +1,15 @@
 "use client";
 
-import { ConvexProvider, ConvexReactClient } from "convex/react";
+import { ConvexAuthProvider } from "@convex-dev/auth/react";
+import { ConvexReactClient } from "convex/react";
 import { useState, type ReactNode } from "react";
-import { Terminal } from "lucide-react";
+import { api } from "@/convex/_generated/api";
+
+const authApi = {
+  refreshSession: api.auth.refreshSession,
+  signOut: api.auth.signOut,
+  isAuthenticated: api.auth.isAuthenticated,
+};
 
 export function ConvexClientProvider({ children }: { children: ReactNode }) {
   const [client] = useState(() => {
@@ -13,28 +20,23 @@ export function ConvexClientProvider({ children }: { children: ReactNode }) {
   if (!client) {
     return (
       <main className="flex min-h-dvh items-center justify-center p-6">
-        <div className="elevated w-full max-w-lg rounded-2xl p-8">
-          <div className="mb-4 flex size-10 items-center justify-center rounded-xl border border-amber/20 bg-amber/10">
-            <Terminal className="size-5 text-amber" />
-          </div>
-          <h1 className="text-xl font-semibold tracking-tight">Connect the Convex backend</h1>
-          <p className="mt-2 text-sm leading-relaxed text-muted">
-            Orbit needs a Convex deployment. Start the local backend once to generate{" "}
-            <code className="rounded border border-line bg-white/5 px-1.5 py-0.5 font-mono text-[12px]">
-              NEXT_PUBLIC_CONVEX_URL
-            </code>
-            , then restart the dev server.
-          </p>
-          <pre className="mt-5 overflow-x-auto rounded-lg border border-line bg-panel-2 p-4 font-mono text-[12.5px] text-fog">
-            <code>{"npx convex dev"}</code>
-          </pre>
-          <p className="mt-4 text-xs text-faint">
-            Convex 1.47 creates an anonymous local deployment — no account required.
+        <div className="elevated w-full max-w-lg rounded-3xl p-8">
+          <h1 className="text-xl font-medium tracking-tight">Orbit isn&apos;t set up yet</h1>
+          <p className="mt-2 text-sm text-muted">
+            This server has no backend address. Set <code>NEXT_PUBLIC_CONVEX_URL</code> as the
+            README describes, then restart it.
           </p>
         </div>
       </main>
     );
   }
 
-  return <ConvexProvider client={client}>{children}</ConvexProvider>;
+  return (
+    // Several of our own links carry `?code=`, so nothing may read it by itself.
+    <ConvexAuthProvider client={client} api={authApi} ambientSignIns={NO_AMBIENT_SIGN_INS}>
+      {children}
+    </ConvexAuthProvider>
+  );
 }
+
+const NO_AMBIENT_SIGN_INS: [] = [];

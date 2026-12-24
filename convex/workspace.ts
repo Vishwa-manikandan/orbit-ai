@@ -35,6 +35,7 @@ function mapDraft(doc: Doc<"drafts">): Draft {
   return {
     id: doc._id,
     threadId: doc.mailThreadId,
+    to: doc.to,
     subject: doc.subject,
     body: doc.body,
     // The agent only needs to know whether it may still be sent.
@@ -120,6 +121,7 @@ export const createDraft = internalMutation({
     const draftId = await ctx.db.insert("drafts", {
       userId,
       mailThreadId: thread._id,
+      to: thread.replyTo,
       subject: subject.slice(0, 300),
       body: body.slice(0, 8000),
       status: "draft",

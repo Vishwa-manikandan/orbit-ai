@@ -48,8 +48,8 @@ describe("accounts", () => {
   it("refuses every public function without a session", async () => {
     const t = createBackend();
     const now = Date.now();
+    expect(await t.query(api.users.me, {})).toBeNull();
     const calls = [
-      () => t.query(api.users.me, {}),
       () => t.query(api.home.overview, { now }),
       () => t.query(api.threads.list, {}),
       () => t.query(api.tasks.list, {}),
@@ -57,6 +57,7 @@ describe("accounts", () => {
       () => t.query(api.calendar.range, { from: now, to: now + 1 }),
       () => t.query(api.approvals.list, {}),
       () => t.query(api.activity.list, {}),
+      () => t.query(api.runtime.status, {}),
       () => t.query(api.google.status, {}),
       () => t.mutation(api.threads.create, {}),
       () => t.mutation(api.tasks.create, { title: "x" }),

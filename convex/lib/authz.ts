@@ -1,11 +1,17 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { ConvexError } from "convex/values";
 import type { Id } from "../_generated/dataModel";
+import { SIGNED_OUT } from "./errors";
 import type { ActionCtx, MutationCtx, QueryCtx } from "../_generated/server";
 
 // Actions can run queries too; the library's parameter type only names the
 // query and mutation form.
 type AuthCtx = Parameters<typeof getAuthUserId>[0];
+
+/** The signed-in user, or null. Use it only where signed out is a normal answer. */
+export async function currentUserId(ctx: QueryCtx): Promise<Id<"users"> | null> {
+  return getAuthUserId(ctx as AuthCtx);
+}
 
 /**
  * Every public function starts here. The user id comes from the verified session
@@ -15,7 +21,7 @@ export async function requireUserId(
   ctx: QueryCtx | MutationCtx | ActionCtx,
 ): Promise<Id<"users">> {
   const userId = await getAuthUserId(ctx as AuthCtx);
-  if (!userId) throw new ConvexError("Please sign in to continue.");
+  if (!userId) throw new ConvexError(SIGNED_OUT);
   return userId;
 }
 

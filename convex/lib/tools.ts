@@ -283,7 +283,7 @@ const definitions: AnyTool[] = [
       const thread = await ctx.port.getMailThread(draft.threadId);
       return {
         title: `Send reply to ${thread?.from ?? "recipient"}`,
-        detail: `${draft.subject}\n\n${draft.body}`,
+        detail: `To: ${draft.to}\nSubject: ${draft.subject}\n\n${draft.body}`,
       };
     },
     run: async (args, ctx) => {

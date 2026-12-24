@@ -1,6 +1,6 @@
 /**
- * A scripted OpenAI-compatible provider for manual verification of the model
- * path without a real key.
+ * A scripted OpenAI-compatible provider, for checking the model path without a
+ * real key. The end-to-end tests start it.
  *
  *   node tests/fixtures/mock-llm-server.mjs          # listens on :4599
  *   npx convex env set OPENAI_API_KEY mock-key
@@ -75,33 +75,16 @@ function script(prompt, observations, content) {
   if (/follow[- ]?up/i.test(prompt)) {
     // Deliberately omits the required `title`, so the runtime has to ask for it
     // instead of running the tool with a missing argument.
-    if (observations.length === 0) return toolCall("tasks.createFollowUp", { source: "Marcus Webb" });
+    if (observations.length === 0) return toolCall("tasks.createFollowUp", { source: "Lena Ortiz" });
     return reply("Created it.");
   }
 
-  if (/pricing/i.test(prompt)) {
+  if (/workshop/i.test(prompt)) {
     if (observations.length === 0) {
-      return toolCall("email.searchThreads", { query: "pricing", limit: 5 });
+      return toolCall("email.searchThreads", { query: "workshop", limit: 3 });
     }
-    const sender = observations[0]?.data?.threads?.[0]?.from ?? "a teammate";
-    return reply(
-      `The pricing-page thread is with ${sender}. They tightened the headline and want a last read on the copy before it goes to engineering.`,
-    );
-  }
-
-  if (/q3 launch/i.test(prompt)) {
-    if (observations.length === 0) {
-      return toolCall("email.searchThreads", { query: "Q3 launch", limit: 3 });
-    }
-    if (observations.length === 1) {
-      const threadId = observations[0]?.data?.threads?.[0]?.id;
-      if (threadId) return toolCall("email.summarizeThread", { threadId });
-      return reply("I couldn't find a matching thread.");
-    }
-    const summary = String(observations[1]?.summary ?? "").replace(/\*\*/g, "");
-    return reply(
-      `${summary}\n\nSarah needs the launch deck by Thursday, and the onboarding flow is the open risk.`,
-    );
+    const sender = observations[0]?.data?.threads?.[0]?.from ?? "a stranger";
+    return reply(`${sender} wants to know **which day** suits you.`);
   }
 
   if (/which thread|draft a reply/i.test(prompt)) {
@@ -120,8 +103,8 @@ function script(prompt, observations, content) {
                   arguments: JSON.stringify({
                     question: "Which thread should I reply to?",
                     options: [
-                      "Reply to Sarah Chen about the Q3 launch timeline",
-                      "Reply to Marcus Webb about the pricing page copy",
+                      "Reply to Lena Ortiz about the invoice",
+                      "Reply to Tomas Reed about the workshop room",
                     ],
                   }),
                 },

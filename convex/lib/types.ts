@@ -22,6 +22,7 @@ export type MailThread = {
 export type Draft = {
   id: string;
   threadId: string;
+  to: string;
   subject: string;
   body: string;
   status: "draft" | "sent";

@@ -1,92 +1,70 @@
 import { defineConfig, devices } from "@playwright/test";
 
 /**
- * Orbit needs two processes: the Convex backend (localhost:3210) and Next.js.
- * `convex dev --start` boots both in one supervised process, so the app never
- * starts before the backend has pushed functions and written .env.local.
+ * End-to-end tests against a production build, the real Convex functions on a
+ * local deployment, and local stand-ins for Google and the language model.
  *
  * Required once per machine:
  *   npx playwright install chromium
  */
 const port = process.env.PLAYWRIGHT_PORT ?? "3077";
-const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${port}`;
+const baseURL = `http://localhost:${port}`;
 const isCI = Boolean(process.env.CI);
-
-/** Optional: run against a locally installed Chrome instead of bundled Chromium. */
-const channel = process.env.PLAYWRIGHT_CHANNEL;
 
 export default defineConfig({
   testDir: "./tests/e2e",
-  testMatch: "**/*.spec.ts",
+  globalSetup: "./tests/e2e/global-setup.ts",
 
-  // The suite shares one local demo database, so runs stay serial.
-  fullyParallel: false,
-  workers: 1,
+  // Every spec file signs up its own account, so files can run side by side.
+  workers: 2,
   forbidOnly: isCI,
-  retries: isCI ? 2 : 0,
-
   timeout: 60_000,
-  expect: { timeout: 15_000 },
+  expect: { timeout: 10_000 },
 
   outputDir: "test-results",
-  reporter: isCI
-    ? [
-        ["list"],
-        ["html", { open: "never", outputFolder: "playwright-report" }],
-        ["junit", { outputFile: "test-results/junit.xml" }],
-      ]
-    : [
-        ["list"],
-        ["html", { open: "never", outputFolder: "playwright-report" }],
-      ],
+  reporter: [["list"], ["html", { open: "never", outputFolder: "playwright-report" }]],
 
   use: {
     baseURL,
-    headless: true,
-    actionTimeout: 15_000,
-    navigationTimeout: 30_000,
-    // Failure diagnostics: screenshot + trace + recording for every failed test.
+    actionTimeout: 10_000,
+    timezoneId: "Europe/Berlin",
     screenshot: "only-on-failure",
     trace: "retain-on-failure",
-    video: "retain-on-failure",
+    // Optional: a Chrome that is already installed.
+    channel: process.env.PLAYWRIGHT_CHANNEL,
+    launchOptions: { executablePath: process.env.PLAYWRIGHT_EXECUTABLE },
   },
 
   projects: [
     {
-      name: "desktop-chromium",
-      // Mobile-only specs exercise the bottom bar, which is hidden on desktop.
-      testIgnore: /navigation-mobile\.spec\.ts/,
-      use: {
-        ...devices["Desktop Chrome"],
-        ...(channel ? { channel } : {}),
-      },
+      name: "desktop",
+      testIgnore: "model.spec.ts",
+      use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
     },
+    { name: "phone", testIgnore: "model.spec.ts", use: { ...devices["Pixel 7"] } },
     {
-      name: "mobile-chromium",
-      // Regression specs target sidebar/context-rail controls that are hidden
-      // below lg/xl, so mobile runs the shell smoke suite plus its own
-      // bottom-navigation regression suite.
-      testMatch: ["**/smoke.spec.ts", "**/navigation-mobile.spec.ts"],
-      use: {
-        ...devices["Pixel 7"],
-        ...(channel ? { channel } : {}),
-      },
+      // Switches the server to a language model, so it has to run on its own.
+      name: "model",
+      testMatch: "model.spec.ts",
+      dependencies: ["desktop", "phone"],
+      use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
     },
   ],
 
-  // Skip process management when pointing at an already-running deployment.
-  webServer: process.env.PLAYWRIGHT_BASE_URL
-    ? undefined
-    : {
-        command: `npx convex dev --tail-logs disable --start "npm run dev -- -p ${port}"`,
-        url: baseURL,
-        reuseExistingServer: !isCI,
-        timeout: 180_000,
-        stdout: "pipe",
-        stderr: "pipe",
-        env: {
-          NEXT_PUBLIC_CONVEX_URL:
-            process.env.NEXT_PUBLIC_CONVEX_URL ?? "http://127.0.0.1:3210",
-        },
-      },
+  webServer: [
+    { command: "node tests/fixtures/fake-google.mjs", url: "http://127.0.0.1:4600/__sent" },
+    { command: "node tests/fixtures/mock-llm-server.mjs", port: 4599 },
+    {
+      // Writes .env.local, which the build below reads.
+      command: "npx convex dev --tail-logs disable",
+      wait: { stderr: /functions ready/ },
+      timeout: 120_000,
+      gracefulShutdown: { signal: "SIGINT", timeout: 5_000 },
+    },
+    {
+      command: `npx next build && npx next start -p ${port}`,
+      url: baseURL,
+      timeout: 180_000,
+    },
+  ],
 });

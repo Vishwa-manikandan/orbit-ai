@@ -1,36 +1,43 @@
 import { cn } from "@/lib/utils";
 
+/** The Orbit glyph. It takes the current text colour. */
+export function OrbitGlyph({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={cn("size-5", className)} aria-hidden="true">
+      <circle cx="12" cy="12" r="3.4" fill="currentColor" />
+      <path
+        d="M12 3a9 9 0 0 1 9 9M12 21a9 9 0 0 1-9-9"
+        stroke="currentColor"
+        strokeWidth="2.6"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export function OrbitMark({ className }: { className?: string }) {
   return (
-    <svg viewBox="0 0 40 40" fill="none" className={cn("size-8", className)} aria-hidden="true">
-      <defs>
-        <linearGradient id="orbit-stroke" x1="6" y1="4" x2="34" y2="36" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#FFD18D" />
-          <stop offset="0.55" stopColor="#F2B45F" />
-          <stop offset="1" stopColor="#C98B3F" />
-        </linearGradient>
-      </defs>
-      <ellipse
-        cx="20"
-        cy="20"
-        rx="16"
-        ry="7.2"
-        transform="rotate(-28 20 20)"
-        stroke="url(#orbit-stroke)"
-        strokeWidth="1.35"
-      />
-      <ellipse
-        cx="20"
-        cy="20"
-        rx="12.2"
-        ry="5.2"
-        transform="rotate(38 20 20)"
-        stroke="url(#orbit-stroke)"
-        strokeOpacity="0.5"
-        strokeWidth="1"
-      />
-      <circle cx="20" cy="20" r="3.1" fill="url(#orbit-stroke)" />
-      <circle cx="32.6" cy="12.8" r="1.55" fill="#FFE6BD" />
-    </svg>
+    <span
+      className={cn(
+        "flex size-11 shrink-0 items-center justify-center rounded-2xl bg-ink text-ink-contrast",
+        className,
+      )}
+    >
+      <OrbitGlyph className="size-[46%]" />
+    </span>
+  );
+}
+
+/** The round orange avatar that marks anything Orbit says. */
+export function OrbitAvatar({ className }: { className?: string }) {
+  return (
+    <span
+      className={cn(
+        "tile-orange flex size-10 shrink-0 items-center justify-center rounded-full text-white",
+        className,
+      )}
+    >
+      <OrbitGlyph className="size-1/2" />
+    </span>
   );
 }

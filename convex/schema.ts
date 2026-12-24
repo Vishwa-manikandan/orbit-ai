@@ -196,6 +196,8 @@ export default defineSchema({
   drafts: defineTable({
     userId: v.id("users"),
     mailThreadId: v.id("mailThreads"),
+    /** Fixed when the draft is made, so new mail can't redirect an approved reply. */
+    to: v.string(),
     subject: v.string(),
     body: v.string(),
     /**

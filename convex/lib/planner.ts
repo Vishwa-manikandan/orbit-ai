@@ -252,7 +252,7 @@ export function rulesPlanner(context: PlannerContext): PlannerResult {
     return { provider: "rules", steps };
   }
 
-  if (/\b(follow[- ]?up|tasks?|to-?dos?|remind)\b/.test(lower)) {
+  if (/\b(follow[- ]?ups?|tasks?|to-?dos?|remind)\b/.test(lower)) {
     const wantsCreate =
       /\b(add|create|new|remind me|make|send)\b/.test(lower) ||
       /\bfollow[- ]?up (?:with|to|about|on|for)\b/.test(lower);

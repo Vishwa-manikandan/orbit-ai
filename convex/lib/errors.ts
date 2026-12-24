@@ -1,3 +1,6 @@
+/** What every function answers without a session. The client recognises it. */
+export const SIGNED_OUT = "Please sign in to continue.";
+
 /**
  * A single error shape for everything that can go wrong between a user request
  * and a tool result. The orchestrator, the planner and the UI all speak it, so

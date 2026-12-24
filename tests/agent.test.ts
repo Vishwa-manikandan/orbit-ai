@@ -3,6 +3,7 @@ import { llmConfigFromEnv } from "@/convex/lib/llmPlanner";
 import { composeReply, plannerFallbackMessage, rulesPlanner } from "@/convex/lib/planner";
 import { getTool, toolCatalog, toolsForLLM, validateStep } from "@/convex/lib/tools";
 import type { PlannerContext, ToolContext } from "@/convex/lib/types";
+import { prompts } from "@/lib/suggestions";
 import { createMemoryPort, makeState, NOW } from "./helpers/memory-port";
 
 function plannerContext(
@@ -21,6 +22,16 @@ function plannerContext(
 }
 
 describe("rules planner", () => {
+  it.each([
+    [prompts.triage, "email.searchThreads"],
+    [prompts.prepare, "calendar.prepBrief"],
+    [prompts.clashes, "calendar.findConflicts"],
+    [prompts.followUps, "tasks.listOpen"],
+  ])("understands the request the app offers: %s", (prompt, tool) => {
+    const plan = rulesPlanner(plannerContext(createMemoryPort(), prompt));
+    expect(plan.steps[0]).toMatchObject({ tool });
+  });
+
   it("plans a triage with summaries for messages needing attention", () => {
     const port = createMemoryPort();
     const plan = rulesPlanner(plannerContext(port, "What needs my attention?"));

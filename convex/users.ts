@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { components } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
-import { requireUserId } from "./lib/authz";
+import { currentUserId, requireUserId } from "./lib/authz";
 import { isTimeZone } from "./lib/time";
 
 /** Called by the auth component once per new account. */
@@ -17,10 +17,12 @@ export const create = internalMutation({
   handler: async (ctx): Promise<Id<"users">> => ctx.db.insert("users", {}),
 });
 
+/** Null when signed out: the app reads this while a session starts and ends. */
 export const me = query({
   args: {},
   handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
+    const userId = await currentUserId(ctx);
+    if (!userId) return null;
     const user = await ctx.db.get(userId);
     if (!user) throw new ConvexError("Your account could not be found.");
     const email: string | null = await ctx.runQuery(

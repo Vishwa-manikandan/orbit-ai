@@ -722,7 +722,7 @@ export const sendDraft = internalAction({
     try {
       raw = buildReply({
         from: connection.email,
-        to: thread.replyTo,
+        to: draft.to,
         subject: draft.subject,
         body: draft.body,
         messageId: `<orbit-${draft._id}@${connection.email.split("@")[1]}>`,
@@ -751,6 +751,21 @@ export const sendDraft = internalAction({
       );
     }
     await settle("sent");
-    return { draftId: draft._id, to: thread.replyTo, subject: draft.subject, sentAt: Date.now() };
+    return { draftId: draft._id, to: draft.to, subject: draft.subject, sentAt: Date.now() };
+  },
+});
+
+/**
+ * Sends a reply from the inbox. Pressing Send is the approval, for the version
+ * that was on screen: a draft that changed since then is refused.
+ */
+export const sendReply = action({
+  args: { draftId: v.id("drafts"), seenAt: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { draftId, seenAt }) => {
+    const userId = await requireUserId(ctx);
+    await ctx.runMutation(internal.inbox.authorizeSend, { userId, draftId });
+    await ctx.runAction(internal.google.sendDraft, { userId, draftId, approvedAt: seenAt });
+    return null;
   },
 });
