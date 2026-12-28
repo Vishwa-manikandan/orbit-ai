@@ -5,7 +5,7 @@ export const GOOGLE_SCOPES = [
   "email",
   "https://www.googleapis.com/auth/gmail.readonly",
   "https://www.googleapis.com/auth/gmail.send",
-  "https://www.googleapis.com/auth/calendar.events.readonly",
+  "https://www.googleapis.com/auth/calendar.events",
 ];
 
 export type GoogleConfig = {
@@ -105,6 +105,7 @@ export async function googleFetch<T>(
     body: init.body ? JSON.stringify(init.body) : undefined,
     signal: AbortSignal.timeout(30_000),
   });
+  if (response.status === 204) return undefined as T;
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
     const detail = body.error?.message?.slice(0, 200) ?? "no detail";

@@ -4,7 +4,7 @@ import { sendMessage, signUp, watchErrors } from "./helpers";
 
 test.describe.configure({ mode: "serial" });
 
-const routes = ["/", "/chat", "/inbox", "/calendar", "/tasks", "/approvals", "/activity", "/settings"];
+const routes = ["/home", "/chat", "/inbox", "/calendar", "/tasks", "/approvals", "/activity", "/settings"];
 
 let page: Page;
 let errors: string[];
@@ -32,6 +32,9 @@ async function check(route: string) {
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await page.waitForTimeout(600);
   if (route === "/inbox") await page.getByRole("button", { name: /Invoice/ }).click();
+  if (route === "/calendar") {
+    await expect(page.getByRole("button", { name: /Design review/ })).toBeVisible();
+  }
 
   const { violations } = await new AxeBuilder({ page }).analyze();
   const problems = violations.flatMap((item) =>
@@ -45,7 +48,7 @@ async function check(route: string) {
   expect.soft(overflow, "no sideways scrolling").toBeLessThanOrEqual(0);
   if (process.env.SHOTS) {
     const theme = (await page.locator("html").getAttribute("data-theme")) ?? "light";
-    const name = `${test.info().project.name}-${theme}-${route.slice(1) || "home"}`;
+    const name = `${test.info().project.name}-${theme}-${route.slice(1)}`;
     await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true });
   }
 }
@@ -60,16 +63,24 @@ for (const theme of ["light", "dark"]) {
 }
 
 test("the signed-out screens are accessible and fit", async ({ page: visitor }) => {
-  for (const route of ["/sign-in", "/sign-up", "/forgot-password", "/nothing-here"]) {
+  for (const route of ["/", "/privacy", "/terms", "/sign-in", "/sign-up", "/forgot-password", "/nothing-here"]) {
     await visitor.goto(route);
     await expect(visitor.getByRole("heading", { level: 1 })).toBeVisible();
     const { violations } = await new AxeBuilder({ page: visitor }).analyze();
-    expect(violations.map((item) => item.id)).toEqual([]);
+    expect.soft(violations.map((item) => item.id), route).toEqual([]);
+    const overflow = await visitor.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    expect.soft(overflow, `${route} fits`).toBeLessThanOrEqual(0);
+    if (process.env.SHOTS) {
+      const name = `${test.info().project.name}-light-public${route.replace("/", "-")}`;
+      await visitor.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true });
+    }
   }
 });
 
 test("the keyboard always shows where it is", async () => {
-  await page.goto("/");
+  await page.goto("/home");
   await expect(page.getByTestId("brief")).toBeVisible();
   for (let step = 0; step < 25; step += 1) {
     await page.keyboard.press("Tab");

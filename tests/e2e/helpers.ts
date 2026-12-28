@@ -69,6 +69,6 @@ export async function sendMessage(page: Page, text: string) {
 }
 
 /** Everything the stand-in for Gmail was asked to send. */
-export async function sentMail(page: Page): Promise<{ threadId: string; mime: string }[]> {
+export async function sentMail(page: Page): Promise<{ threadId?: string; mime: string }[]> {
   return (await page.request.get("http://127.0.0.1:4600/__sent")).json();
 }

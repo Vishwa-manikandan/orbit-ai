@@ -16,6 +16,7 @@ const policy = [
   { what: "Read your email and calendar", ask: false },
   { what: "Write drafts and add follow-ups", ask: false },
   { what: "Send an email", ask: true },
+  { what: "Add an event or invite people", ask: true },
 ];
 
 export function ApprovalsView() {
@@ -45,8 +46,8 @@ export function ApprovalsView() {
             ))}
             {data?.pending.length === 0 && (
               <EmptyState icon={<ShieldCheck className="size-5" />} title="Nothing waiting">
-                When Orbit wants to send an email for you, it stops here and shows you the exact
-                message first.
+                When Orbit wants to send an email or add an event for you, it stops here and shows
+                you exactly what it is first.
               </EmptyState>
             )}
           </div>

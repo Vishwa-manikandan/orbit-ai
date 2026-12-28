@@ -1,95 +1,23 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
-import { CalendarDays, ChevronLeft, ChevronRight, Plus, Trash2, TriangleAlert } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { useQuery } from "convex/react";
+import { CalendarDays, ChevronLeft, ChevronRight, Plus, TriangleAlert } from "lucide-react";
+import { useMemo, useState } from "react";
 import { api } from "@/convex/_generated/api";
 import { atHour, startOfDay, startOfWeek } from "@/convex/lib/time";
-import { messageOf } from "@/lib/errors";
-import {
-  dayName,
-  formatDay,
-  formatLength,
-  formatTime,
-  fromDateInput,
-  toDateInput,
-} from "@/lib/format";
+import { dayName, formatDay, formatLength, formatTime } from "@/lib/format";
 import { prompts } from "@/lib/suggestions";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 import { useMe } from "./auth-gate";
+import { EventDetails, EventForm, type CalendarEvent } from "./calendar/event-dialog";
+import { WeekGrid } from "./calendar/week-grid";
+import { ConnectGoogleButton } from "./google-connect";
 import { PageHeader } from "./page-header";
 import { useThread } from "./thread-provider";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardHeader, EmptyState, Skeleton } from "./ui/card";
-import { Field, Notice } from "./ui/field";
-import { Modal } from "./ui/modal";
-
-type Event = FunctionReturnType<typeof api.calendar.range>[number];
-
-function AddEvent({
-  day,
-  timeZone,
-  onClose,
-}: {
-  day: number;
-  timeZone: string;
-  onClose: (addedOn?: number) => void;
-}) {
-  const create = useMutation(api.calendar.create);
-  const [error, setError] = useState<string | null>(null);
-
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const values = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>;
-    const start = fromDateInput(values.date, values.from, timeZone);
-    const end = fromDateInput(values.date, values.to, timeZone);
-    if (end <= start) return setError("The event has to end after it starts.");
-    try {
-      await create({
-        title: values.title,
-        start,
-        end,
-        location: values.location,
-      });
-      onClose(start);
-    } catch (cause) {
-      setError(messageOf(cause));
-    }
-  }
-
-  return (
-    <Modal title="Add an event" onClose={() => onClose()}>
-      <form onSubmit={save} className="space-y-4">
-        <Field label="Title" name="title" maxLength={200} required autoFocus />
-        <Field
-          label="Date"
-          name="date"
-          type="date"
-          defaultValue={toDateInput(day, timeZone)}
-          required
-        />
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="From" name="from" type="time" defaultValue="09:00" required />
-          <Field label="To" name="to" type="time" defaultValue="10:00" required />
-        </div>
-        <Field label="Place, optional" name="location" maxLength={300} />
-        <p className="text-[13px] text-muted">
-          This stays in Orbit. It isn&apos;t added to Google Calendar.
-        </p>
-        <Notice>{error}</Notice>
-        <div className="flex justify-end gap-2">
-          <Button onClick={() => onClose()}>Cancel</Button>
-          <Button type="submit" variant="primary">
-            Add event
-          </Button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
 
 const tones = ["bg-lilac", "bg-mint", "bg-amber", "bg-sky"];
 
@@ -99,71 +27,71 @@ function EventRow({
   clash,
   now,
   timeZone,
-  onError,
+  onOpen,
 }: {
-  event: Event;
+  event: CalendarEvent;
   index: number;
   clash: boolean;
   now: number;
   timeZone: string;
-  onError: (cause: unknown) => void;
+  onOpen: () => void;
 }) {
-  const remove = useMutation(api.calendar.remove);
   const past = event.end <= now;
+  const details = [event.location, event.attendees.map((person) => person.name).join(", ")]
+    .filter(Boolean)
+    .join(" · ");
   return (
-    <li className="flex gap-3 rounded-2xl bg-panel p-4 shadow-soft">
-      <span aria-hidden="true" className={cn("w-1 shrink-0 rounded-full", tones[index % 4])} />
-      <div className="w-20 shrink-0 text-[13px] leading-5">
-        {event.allDay ? (
-          <p className="font-medium">All day</p>
-        ) : (
-          <>
-            <p className="font-medium">{formatTime(event.start, timeZone)}</p>
-            <p className="text-muted">{formatLength(event.end - event.start)}</p>
-          </>
-        )}
-      </div>
-      <div className="min-w-0 flex-1">
-        <h3 className="text-[15px] font-medium break-words">{event.title}</h3>
-        {(event.location || event.attendees.length > 0) && (
-          <p className="text-[13px] break-words text-muted">
-            {[event.location, event.attendees.map((person) => person.name).join(", ")]
-              .filter(Boolean)
-              .join(" · ")}
-          </p>
-        )}
-        <div className="mt-2 flex flex-wrap gap-1.5 empty:hidden">
-          {clash && (
-            <Badge variant="danger">
-              <TriangleAlert className="size-3" />
-              Overlaps
-            </Badge>
+    <li>
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex w-full gap-3 rounded-2xl bg-panel p-4 text-left shadow-soft transition-colors hover:bg-panel-2"
+      >
+        <span aria-hidden="true" className={cn("w-1 shrink-0 rounded-full", tones[index % 4])} />
+        <span className="w-20 shrink-0 text-[13px] leading-5">
+          {event.allDay ? (
+            <span className="font-medium">All day</span>
+          ) : (
+            <>
+              <span className="block font-medium">{formatTime(event.start, timeZone)}</span>
+              <span className="block text-muted">{formatLength(event.end - event.start)}</span>
+            </>
           )}
-          {past && !event.allDay && <Badge>Done</Badge>}
-          {event.source === "orbit" && <Badge variant="working">Added in Orbit</Badge>}
-        </div>
-      </div>
-      {event.source === "orbit" && (
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label={`Delete ${event.title}`}
-          onClick={() => remove({ eventId: event._id }).catch(onError)}
-        >
-          <Trash2 className="size-4" />
-        </Button>
-      )}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[15px] font-medium break-words">{event.title}</span>
+          {details && <span className="block text-[13px] break-words text-muted">{details}</span>}
+          <span className="mt-2 flex flex-wrap gap-1.5 empty:hidden">
+            {clash && (
+              <Badge variant="danger">
+                <TriangleAlert className="size-3" />
+                Overlaps
+              </Badge>
+            )}
+            {past && !event.allDay && <Badge>Done</Badge>}
+          </span>
+        </span>
+      </button>
     </li>
   );
 }
+
+const DESKTOP = "(min-width: 1024px)";
+type View = "week" | "day";
 
 export function CalendarView() {
   const timeZone = useMe().timeZone ?? "UTC";
   const now = useNow();
   const { ask } = useThread();
   const [day, setDay] = useState(() => startOfDay(now, timeZone));
-  const [adding, setAdding] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // This screen renders only in the browser, after signing in.
+  const [view, setView] = useState<View>(() =>
+    window.matchMedia(DESKTOP).matches ? "week" : "day",
+  );
+  const [open, setOpen] = useState<
+    { kind: "form"; at?: number; event?: CalendarEvent } | { kind: "details"; id: string } | null
+  >(null);
+  const google = useQuery(api.google.status);
 
   const weekStart = startOfWeek(day, timeZone);
   const days = useMemo(
@@ -178,7 +106,7 @@ export function CalendarView() {
   const selected = days.findIndex((start, index) => start <= day && day < days[index + 1]);
   const events = on(selected);
   const today = startOfDay(now, timeZone);
-  const clashes = (event: Event) =>
+  const clashes = (event: CalendarEvent) =>
     !event.allDay &&
     events.some(
       (other) =>
@@ -188,13 +116,15 @@ export function CalendarView() {
         event.start < other.end,
     );
 
+  const shown = open?.kind === "details" ? data?.find((event) => event._id === open.id) : undefined;
+
   return (
     <>
       <PageHeader
         kicker={`${formatDay(days[0], timeZone)} to ${formatDay(days[6], timeZone)}`}
         title="Calendar"
         actions={
-          <Button variant="primary" className="h-11" onClick={() => setAdding(true)}>
+          <Button variant="primary" className="h-11" onClick={() => setOpen({ kind: "form" })}>
             <Plus className="size-4" />
             Add event
           </Button>
@@ -221,7 +151,34 @@ export function CalendarView() {
           >
             <ChevronRight className="size-4" />
           </Button>
+          <div
+            className="ml-auto hidden gap-1 rounded-full bg-panel-2 p-1 lg:flex"
+            role="group"
+            aria-label="View"
+          >
+            {(["week", "day"] as const).map((value) => (
+              <Button
+                key={value}
+                size="sm"
+                variant={view === value ? "primary" : "ghost"}
+                aria-pressed={view === value}
+                onClick={() => setView(value)}
+              >
+                {value === "week" ? "Week" : "Day"}
+              </Button>
+            ))}
+          </div>
         </div>
+        {view === "week" ? (
+          <WeekGrid
+            days={days}
+            events={data}
+            now={now}
+            timeZone={timeZone}
+            onOpen={(id) => setOpen({ kind: "details", id })}
+            onAdd={(at) => setOpen({ kind: "form", at })}
+          />
+        ) : (
         <div className="mt-4 grid grid-cols-7 gap-1 sm:gap-2" role="group" aria-label="Day">
           {days.slice(0, 7).map((start, index) => {
             const count = on(index).length;
@@ -252,7 +209,9 @@ export function CalendarView() {
             );
           })}
         </div>
+        )}
       </Card>
+      {view === "day" && (
       <Card className="mt-3 flex-1">
         <CardHeader
           title={dayName(day, now, timeZone)}
@@ -267,7 +226,6 @@ export function CalendarView() {
             </Button>
           }
         />
-        <Notice className="mt-3">{error}</Notice>
         {data === undefined ? (
           <Skeleton className="mt-4 h-32" />
         ) : events.length ? (
@@ -280,24 +238,41 @@ export function CalendarView() {
                 clash={clashes(event)}
                 now={now}
                 timeZone={timeZone}
-                onError={(cause) => setError(messageOf(cause))}
+                onOpen={() => setOpen({ kind: "details", id: event._id })}
               />
             ))}
           </ul>
         ) : (
-          <EmptyState icon={<CalendarDays className="size-5" />} title="Nothing planned">
-            Events from Google Calendar show up here once it&apos;s connected.
+          <EmptyState
+            icon={<CalendarDays className="size-5" />}
+            title="Nothing planned"
+            action={google?.available && !google.connection && <ConnectGoogleButton />}
+          >
+            {google && !google.connection
+              ? "Events from Google Calendar show up here once it's connected."
+              : undefined}
           </EmptyState>
         )}
       </Card>
-      {adding && (
-        <AddEvent
-          day={day}
+      )}
+      {open?.kind === "form" && (
+        <EventForm
+          event={open.event}
+          start={open.at ?? atHour(day, 0, 9, timeZone)}
           timeZone={timeZone}
-          onClose={(addedOn) => {
-            setAdding(false);
-            if (addedOn) setDay(startOfDay(addedOn, timeZone));
+          google={google?.connection ?? null}
+          onClose={(savedOn) => {
+            setOpen(null);
+            if (savedOn) setDay(startOfDay(savedOn, timeZone));
           }}
+        />
+      )}
+      {shown && (
+        <EventDetails
+          event={shown}
+          timeZone={timeZone}
+          onClose={() => setOpen(null)}
+          onEdit={() => setOpen({ kind: "form", event: shown })}
         />
       )}
     </>

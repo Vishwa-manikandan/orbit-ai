@@ -1,10 +1,11 @@
 "use client";
 
-import { Loader2, Mail, ShieldCheck } from "lucide-react";
+import { Loader2, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import type { Overview } from "@/lib/brief";
 import { relativeTime } from "@/lib/format";
 import { useDecide } from "@/lib/use-decide";
+import { ApprovalIcon } from "../approval-card";
 import { Badge } from "../ui/badge";
 import { Button, buttonVariants } from "../ui/button";
 import { Card, CardHeader } from "../ui/card";
@@ -17,7 +18,7 @@ function PendingApproval({ approval }: { approval: Approval }) {
     <div className="rounded-2xl bg-panel p-3 shadow-soft">
       <div className="flex items-center gap-3">
         <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#e6c65c] to-[#a87a12] text-white">
-          <Mail className="size-4.5" strokeWidth={2} />
+          <ApprovalIcon tool={approval.tool} />
         </span>
         <div className="min-w-0">
           <h3 className="truncate text-[15px] font-medium">{approval.title}</h3>
@@ -28,7 +29,7 @@ function PendingApproval({ approval }: { approval: Approval }) {
       <div
         tabIndex={0}
         role="region"
-        aria-label="The message to approve"
+        aria-label="What you are approving"
         className="scrollbar-thin my-2.5 max-h-[104px] overflow-y-auto rounded-2xl bg-panel-2 px-3 py-2 text-[13px] leading-5 whitespace-pre-wrap text-fog"
       >
         {approval.detail.replace(/\n{2,}/g, "\n")}
@@ -91,7 +92,7 @@ export function ApprovalsCard({ data }: { data: Overview }) {
           <ShieldCheck className="size-6 text-mint" strokeWidth={1.7} />
           <p className="mt-2 text-[15px] font-medium">Nothing waiting</p>
           <p className="mt-0.5 max-w-60 text-[13px] text-muted">
-            Orbit stops here before it sends anything for you.
+            Orbit stops here before it sends an email or adds an event.
           </p>
         </div>
       )}

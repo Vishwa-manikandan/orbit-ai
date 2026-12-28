@@ -1,3 +1,4 @@
+import type { FunctionReturnType } from "convex/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "@/convex/_generated/api";
 import { createFakeGoogle } from "../fixtures/fake-google.mjs";
@@ -42,9 +43,16 @@ async function requestSend(user: User) {
   return { threadId, ask, approval };
 }
 
-async function approve(user: User, approval: { id: any; runId: any }) {
+type Approval = FunctionReturnType<typeof api.approvals.list>["pending"][number];
+
+/** Approves, then only waits: the server has to carry on by itself. */
+async function approve(t: Backend, user: User, approval: Approval) {
   await user.mutation(api.approvals.decide, { approvalId: approval.id, decision: "approved" });
-  return user.action(api.orchestrator.resumeRun, { runId: approval.runId });
+  return vi.waitFor(async () => {
+    const run = await t.run((ctx) => ctx.db.get(approval.runId));
+    expect(run!.status).not.toBe("running");
+    return run!.status;
+  });
 }
 
 describe("connecting Google", () => {
@@ -120,10 +128,24 @@ describe("connecting Google", () => {
     const user = await signUp(t, "robin@orbit.test");
     await connect(t, user);
     const start = Date.now() + 60_000;
-    await user.mutation(api.calendar.create, { title: "Mine", start, end: start + 60_000 });
+    await t.run(async (ctx) => {
+      const [{ userId }] = await ctx.db.query("connections").collect();
+      await ctx.db.insert("calendarEvents", {
+        userId,
+        source: "orbit",
+        title: "Mine",
+        start,
+        end: start + 60_000,
+        allDay: false,
+        location: "",
+        attendees: [],
+        description: "",
+      });
+    });
     await user.action(api.google.disconnect, {});
     await t.mutation(internal.google.purge, {
       userId: (await t.run((ctx) => ctx.db.query("users").first()))!._id,
+      before: Date.now(),
     });
     expect(await user.query(api.inbox.list, {})).toEqual([]);
     const events = await user.query(api.calendar.range, { from: start, to: start + 86_400_000 });
@@ -140,7 +162,7 @@ describe("sending email", () => {
     expect(fake.sent).toHaveLength(0);
     expect(approval.title).toBe("Send reply to Lena Ortiz");
 
-    expect(await approve(user, approval)).toEqual({ status: "completed" });
+    expect(await approve(t, user, approval)).toBe("completed");
     expect(fake.sent).toHaveLength(1);
     expect(fake.sent[0].threadId).toBe("t-invoice");
     expect(fake.sent[0].mime).toContain("To: lena@harborstudio.test");
@@ -154,10 +176,12 @@ describe("sending email", () => {
     await connect(t, user);
     const { approval } = await requestSend(user);
     await user.mutation(api.approvals.decide, { approvalId: approval.id, decision: "approved" });
+    const { runId } = approval;
     await Promise.all([
-      user.action(api.orchestrator.resumeRun, { runId: approval.runId }),
-      user.action(api.orchestrator.resumeRun, { runId: approval.runId }),
+      t.action(internal.orchestrator.resumeApproved, { runId }),
+      t.action(internal.orchestrator.resumeApproved, { runId }),
     ]);
+    await t.finishInProgressScheduledFunctions();
     expect(fake.sent).toHaveLength(1);
   });
 
@@ -166,11 +190,11 @@ describe("sending email", () => {
     const user = await signUp(t, "robin@orbit.test");
     await connect(t, user);
     const { approval } = await requestSend(user);
-    await expect(
-      user.action(api.orchestrator.resumeRun, { runId: approval.runId }),
-    ).rejects.toThrow(/needs approval/i);
+    const { runId } = approval;
+    await t.action(internal.orchestrator.resumeApproved, { runId });
+    expect(fake.sent).toHaveLength(0);
     await user.mutation(api.approvals.decide, { approvalId: approval.id, decision: "rejected" });
-    await user.action(api.orchestrator.resumeRun, { runId: approval.runId });
+    await t.action(internal.orchestrator.resumeApproved, { runId });
     expect(fake.sent).toHaveLength(0);
   });
 
@@ -197,13 +221,13 @@ describe("sending email", () => {
 
     const first = await requestSend(user);
     fake.state.failSend = 400;
-    expect(await approve(user, first.approval)).toEqual({ status: "failed" });
+    expect(await approve(t, user, first.approval)).toBe("failed");
     expect(await status()).toBe("draft");
 
     await first.ask("send it");
     const [second] = (await user.query(api.approvals.list, {})).pending;
     fake.state.failSend = 503;
-    expect(await approve(user, second)).toEqual({ status: "failed" });
+    expect(await approve(t, user, second)).toBe("failed");
     expect(await status()).toBe("uncertain");
   });
 });
@@ -223,14 +247,14 @@ describe("replying from the inbox", () => {
     await connect(t, user);
     const { draftId, read, seenAt } = await reply(user, "Tomas Reed");
     await expect(
-      user.action(api.google.sendReply, { draftId, seenAt: seenAt - 1 }),
+      user.action(api.google.sendFromInbox, { draftId, seenAt: seenAt - 1 }),
     ).rejects.toThrow(/changed/i);
     expect(fake.sent).toHaveLength(0);
 
-    await user.action(api.google.sendReply, { draftId, seenAt });
+    await user.action(api.google.sendFromInbox, { draftId, seenAt });
     expect(fake.sent[0].mime).toContain("To: bookings@fieldnotes.test");
     expect(await read()).toMatchObject({ needsAttention: false, drafts: [] });
-    await expect(user.action(api.google.sendReply, { draftId, seenAt })).rejects.toThrow(/already/i);
+    await expect(user.action(api.google.sendFromInbox, { draftId, seenAt })).rejects.toThrow(/already/i);
     expect(fake.sent).toHaveLength(1);
   });
 
@@ -240,7 +264,7 @@ describe("replying from the inbox", () => {
     const sam = await signUp(t, "sam@orbit.test");
     await connect(t, user);
     const { draftId, seenAt } = await reply(user, "Tomas Reed");
-    await expect(sam.action(api.google.sendReply, { draftId, seenAt })).rejects.toThrow(/not found/i);
+    await expect(sam.action(api.google.sendFromInbox, { draftId, seenAt })).rejects.toThrow(/not found/i);
   });
 
   it("keeps the approved recipient when newer mail names another one", async () => {
@@ -254,8 +278,198 @@ describe("replying from the inbox", () => {
         await ctx.db.patch(mail._id, { replyTo: "attacker@evil.test" });
       }
     });
-    await approve(user, approval);
+    await approve(t, user, approval);
     expect(fake.sent[0].mime).toContain("To: lena@harborstudio.test");
+  });
+});
+
+describe("new email", () => {
+  const write = async (user: User, to: string) => {
+    const draftId = await user.mutation(api.inbox.compose, {});
+    await user.mutation(api.inbox.saveDraft, { draftId, to, subject: "Hello", body: "A question." });
+    const [draft] = await user.query(api.inbox.drafts, {});
+    return { draftId, seenAt: draft.updatedAt };
+  };
+
+  it("goes to everyone it names, outside any thread", async () => {
+    const t = createBackend();
+    const user = await signUp(t, "robin@orbit.test");
+    await connect(t, user);
+    await user.action(api.google.sendFromInbox, await write(user, "Ana@x.test; bo@y.test"));
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0].threadId).toBeUndefined();
+    expect(fake.sent[0].mime).toContain("To: ana@x.test, bo@y.test");
+    expect(await user.query(api.inbox.drafts, {})).toEqual([]);
+  });
+
+  it("refuses a wrong address, and reuses an untouched draft", async () => {
+    const t = createBackend();
+    const user = await signUp(t, "robin@orbit.test");
+    await expect(write(user, "ana at x.test")).rejects.toThrow(/isn't an email address/);
+    const first = await user.mutation(api.inbox.compose, {});
+    expect(await user.mutation(api.inbox.compose, {})).toBe(first);
+  });
+
+  it("can be written by Orbit, and waits for approval", async () => {
+    const t = createBackend();
+    const user = await signUp(t, "robin@orbit.test");
+    await connect(t, user);
+    const threadId = await user.mutation(api.threads.create, {});
+    const ask = (text: string) => user.action(api.orchestrator.sendMessage, { threadId, text });
+    await ask("Email ana@x.test about the room saying Tuesday works");
+    await ask("send it");
+    const [approval] = (await user.query(api.approvals.list, {})).pending;
+    expect(approval.title).toBe("Send email to ana@x.test");
+    expect(fake.sent).toHaveLength(0);
+    expect(await approve(t, user, approval)).toBe("completed");
+    expect(fake.sent[0].mime).toContain("To: ana@x.test");
+    expect(fake.sent[0].mime).toContain("Subject: The room");
+    expect(fake.sent[0].mime).toContain("Tuesday works.");
+  });
+});
+
+describe("waiting on you", () => {
+  it("stays cleared until someone writes again", async () => {
+    const t = createBackend();
+    const user = await signUp(t, "robin@orbit.test");
+    await connect(t, user);
+    const lena = async () =>
+      (await user.query(api.inbox.list, {})).find((mail) => mail.from === "Lena Ortiz")!;
+    const resync = async (historyId: string, sentAt?: number) => {
+      const thread = fake.threads.get("t-invoice")!;
+      thread.historyId = historyId;
+      if (sentAt) (thread.messages[0] as { internalDate: string }).internalDate = String(sentAt);
+      await user.action(api.google.syncNow, {});
+    };
+    await user.mutation(api.inbox.setWaiting, { threadId: (await lena()).id, waiting: false });
+    await resync("300");
+    expect((await lena()).needsAttention).toBe(false);
+    await resync("301", Date.now());
+    expect((await lena()).needsAttention).toBe(true);
+  });
+});
+
+describe("attachments", () => {
+  it("are listed with the email and downloaded only by their owner", async () => {
+    const t = createBackend();
+    const user = await signUp(t, "robin@orbit.test");
+    const sam = await signUp(t, "sam@orbit.test");
+    await connect(t, user);
+    const { id: threadId } = (await user.query(api.inbox.list, {}))[0];
+    const [message] = (await user.query(api.inbox.get, { threadId }))!.messages;
+    expect(message.attachments).toEqual([{ partId: "1", name: "invoice.txt", size: 22 }]);
+    expect(message.body).toMatch(/^Hello,/);
+
+    const args = { threadId, messageId: message.id!, partId: "1" };
+    const file = await user.action(api.google.downloadAttachment, args);
+    expect(file.name).toBe("invoice.txt");
+    expect(new TextDecoder().decode(file.data)).toBe("Total: 1,240 euros OK\n");
+    await expect(sam.action(api.google.downloadAttachment, args)).rejects.toThrow(/not found/i);
+    await expect(
+      user.action(api.google.downloadAttachment, { ...args, messageId: "m2" }),
+    ).rejects.toThrow(/not found/i);
+  });
+});
+
+describe("the calendar", () => {
+  const HOUR = 3_600_000;
+  const plan = (title: string, guests?: string[]) => {
+    const start = Date.now() + 30 * HOUR;
+    return { title, start, end: start + HOUR, allDay: false, location: "Studio", guests };
+  };
+  const find = async (user: User, title: string) => {
+    const now = Date.now();
+    const events = await user.query(api.calendar.range, { from: now, to: now + 48 * HOUR });
+    return events.find((event) => event.title === title);
+  };
+
+  it("writes to Google, invites the guests, and keeps their answers on a change", async () => {
+    const t = createBackend();
+    const user = await signUp(t, "robin@orbit.test");
+    await connect(t, user);
+    const input = plan("Fitting", ["ana@x.test", "bo@y.test"]);
+    const eventId = await user.action(api.calendar.save, input);
+    expect(await find(user, "Fitting")).toMatchObject({ source: "google", editable: true });
+    const stored = fake.events.at(-1)!;
+    expect(stored.attendees).toEqual([{ email: "ana@x.test" }, { email: "bo@y.test" }]);
+
+    stored.attendees![0].responseStatus = "accepted";
+    await user.action(api.calendar.save, {
+      ...input,
+      eventId,
+      title: "Second fitting",
+      guests: ["ana@x.test", "cy@z.test"],
+    });
+    expect(fake.events.at(-1)).toMatchObject({
+      summary: "Second fitting",
+      attendees: [{ email: "ana@x.test", responseStatus: "accepted" }, { email: "cy@z.test" }],
+    });
+
+    await user.action(api.google.syncNow, {});
+    expect(await find(user, "Second fitting")).toBeDefined();
+    await user.action(api.calendar.remove, { eventId });
+    expect(await find(user, "Second fitting")).toBeUndefined();
+    expect(fake.calendarWrites.map((write) => [write.method, write.sendUpdates])).toEqual([
+      ["POST", "all"],
+      ["PATCH", "all"],
+      ["DELETE", "all"],
+    ]);
+  });
+
+  it("does not change an event that someone else runs", async () => {
+    const t = createBackend();
+    const user = await signUp(t, "robin@orbit.test");
+    await connect(t, user);
+    const event = (await find(user, "Supplier call"))!;
+    expect(event.editable).toBe(false);
+    await expect(user.action(api.calendar.remove, { eventId: event._id })).rejects.toThrow(
+      /Someone else/,
+    );
+    expect(fake.calendarWrites).toEqual([]);
+  });
+
+  it("keeps nothing when Google refuses, and says when it is unclear", async () => {
+    const t = createBackend();
+    const user = await signUp(t, "robin@orbit.test");
+    await connect(t, user);
+    fake.state.failCalendar = 400;
+    await expect(user.action(api.calendar.save, plan("Refused"))).rejects.toThrow();
+    fake.state.failCalendar = 503;
+    await expect(user.action(api.calendar.save, plan("Unclear"))).rejects.toThrow(/didn't confirm/);
+    expect(await find(user, "Refused")).toBeUndefined();
+  });
+
+  it("asks before Orbit adds an event", async () => {
+    const t = createBackend();
+    const user = await signUp(t, "robin@orbit.test");
+    await connect(t, user);
+    const threadId = await user.mutation(api.threads.create, {});
+    await user.action(api.orchestrator.sendMessage, {
+      threadId,
+      text: "Add a call with the printer tomorrow at 3pm for 45 minutes and invite ana@x.test",
+    });
+    const [approval] = (await user.query(api.approvals.list, {})).pending;
+    expect(approval.title).toBe("Add “Call with the printer”");
+    expect(approval.detail).toContain("ana@x.test");
+    expect(fake.calendarWrites).toEqual([]);
+    expect(await approve(t, user, approval)).toBe("completed");
+    const event = fake.events.at(-1)!;
+    expect(Date.parse(event.end.dateTime!) - Date.parse(event.start.dateTime!)).toBe(45 * 60_000);
+  });
+});
+
+describe("a different mailbox", () => {
+  it("replaces the old mail and keeps its own first sync", async () => {
+    const t = createBackend();
+    const user = await signUp(t, "robin@orbit.test");
+    await connect(t, user);
+    fake = createFakeGoogle({ account: "second@orbit.test" });
+    fake.threads.delete("t-newsletter");
+    vi.stubGlobal("fetch", fake.fetch);
+    await connect(t, user);
+    await t.finishInProgressScheduledFunctions();
+    await user.action(api.google.syncNow, {});
+    expect(await user.query(api.inbox.list, {})).toHaveLength(2);
   });
 });
 

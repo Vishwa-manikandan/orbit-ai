@@ -514,14 +514,16 @@ export const claimResume = internalMutation({
   args: { runId: v.id("agentRuns") },
   handler: async (ctx, { runId }) => {
     const run = await ctx.db.get(runId);
-    if (!run || run.status !== "awaiting_approval") return false;
+    if (run?.status !== "running") return false;
     const approval = await ctx.db
       .query("approvals")
       .withIndex("by_run", (q) => q.eq("runId", runId))
       .order("desc")
       .first();
     if (approval?.status !== "approved") return false;
-    await ctx.db.patch(runId, { status: "running", activity: "Running the approved action…" });
+    const execution = await ctx.db.get(approval.executionId);
+    if (execution?.status !== "awaiting_approval") return false;
+    await ctx.db.patch(execution._id, { status: "running" });
     return true;
   },
 });

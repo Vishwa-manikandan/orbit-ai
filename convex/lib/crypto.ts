@@ -25,6 +25,8 @@ export function base64UrlToUtf8(value: string): string {
   return new TextDecoder().decode(fromBase64(value));
 }
 
+export const base64UrlToBytes = fromBase64;
+
 export function randomToken(bytes = 32): string {
   return toBase64Url(crypto.getRandomValues(new Uint8Array(bytes)));
 }

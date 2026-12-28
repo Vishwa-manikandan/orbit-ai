@@ -101,7 +101,7 @@ describe("where sign-in goes next", () => {
   it("stays on this site", () => {
     expect(nextPath("?next=%2Finbox")).toBe("/inbox");
     for (const bad of ["//evil.test", "https://evil.test", "/\\evil.test", "javascript:alert(1)"]) {
-      expect(nextPath(`?next=${encodeURIComponent(bad)}`)).toBe("/");
+      expect(nextPath(`?next=${encodeURIComponent(bad)}`)).toBe("/home");
     }
   });
 });

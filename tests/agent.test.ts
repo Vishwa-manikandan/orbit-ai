@@ -92,7 +92,7 @@ describe("rules planner", () => {
     );
     expect(plan.steps[0]).toMatchObject({
       tool: "tasks.createFollowUp",
-      args: { title: "Marcus about the pricing page", dueAt: NOW + 24 * 60 * 60 * 1000 },
+      args: { title: "Marcus about the pricing page", due: "2026-10-20T09:00" },
     });
   });
 
@@ -226,7 +226,10 @@ describe("tool validation", () => {
 
   it("marks only outbound tools as approval-gated", () => {
     const gated = toolCatalog.filter((tool) => tool.requiresApproval);
-    expect(gated.map((tool) => tool.name)).toEqual(["email.sendDraft"]);
+    expect(gated.map((tool) => tool.name)).toEqual([
+      "email.sendDraft",
+      "calendar.createEvent",
+    ]);
   });
 
   it("generates JSON schemas for the LLM tool catalog", () => {

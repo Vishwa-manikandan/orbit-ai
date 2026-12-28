@@ -1,12 +1,14 @@
 "use client";
 
 import {
+  useCompleteChangeEmail,
   useCompletePasswordRecovery,
   useCompleteSignUpWithEmailPassword,
   useSignInWithEmailPassword,
   useSignUpWithEmailPassword,
   useStartPasswordRecovery,
 } from "@convex-dev/auth/methods/email-password/react";
+import { useConvexAuth } from "convex/react";
 import { Loader2, MailCheck } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -144,6 +146,17 @@ export function SignUpForm() {
         />
         <Notice>{error}</Notice>
         <Submit pending={pending}>Create account</Submit>
+        <p className="text-[13px] text-muted">
+          By creating an account you agree to the{" "}
+          <Link href="/terms" className={linkClass}>
+            terms
+          </Link>{" "}
+          and the{" "}
+          <Link href="/privacy" className={linkClass}>
+            privacy policy
+          </Link>
+          .
+        </p>
       </form>
       <p className="mt-6 text-sm text-muted">
         Already have an account?{" "}
@@ -182,6 +195,48 @@ export function VerifyEmail() {
     );
   }
   return <Heading title="Confirming your email">This takes a moment.</Heading>;
+}
+
+/** The end of an email change. The link counts only for the signed-in account. */
+export function ChangeEmail() {
+  const { isLoading, isAuthenticated } = useConvexAuth();
+  if (isLoading) return <Heading title="Confirming your new email" />;
+  if (!isAuthenticated) {
+    return (
+      <LinkProblem
+        message="Sign in first, then open the link from the email again."
+        href="/sign-in"
+        action="Sign in"
+      />
+    );
+  }
+  return <FinishChangeEmail />;
+}
+
+function FinishChangeEmail() {
+  const emailCode = useSearchParams().get("code") ?? "";
+  const state = useCompleteChangeEmail(api.auth, { emailCode });
+
+  if (state.status === "error") {
+    return (
+      <LinkProblem
+        message={authMessage(state.userError)}
+        href="/settings"
+        action="Back to Settings"
+      />
+    );
+  }
+  if (state.status !== "complete") {
+    return <Heading title="Confirming your new email">This takes a moment.</Heading>;
+  }
+  return (
+    <>
+      <Heading title="Your email is changed">Use the new address to sign in from now on.</Heading>
+      <Link href="/home" className={buttonVariants({ variant: "primary", size: "lg", className: "w-full" })}>
+        Open Orbit
+      </Link>
+    </>
+  );
 }
 
 export function ForgotPasswordForm() {
@@ -227,7 +282,7 @@ export function ResetPasswordForm() {
   });
 
   useEffect(() => {
-    if (state.status === "complete") router.replace("/");
+    if (state.status === "complete") router.replace("/home");
   }, [router, state.status]);
 
   if (state.status === "error") {

@@ -42,7 +42,7 @@ export async function signUp(t: Backend, email: string, name = "Robin Vale") {
     browserSecret: started.browserSecret,
   });
   if (done.status !== "complete") throw new Error(done.userError.error);
-  const user = t.withIdentity(sessionIdentity(done.tokens));
+  const user = browser.withIdentity(sessionIdentity(done.tokens));
   await user.mutation(api.users.updateProfile, { name, timeZone: "Europe/Berlin" });
   return user;
 }

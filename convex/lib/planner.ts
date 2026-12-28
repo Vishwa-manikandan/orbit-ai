@@ -1,4 +1,5 @@
-import { DAY, atHour } from "./time";
+import { atHour, localParts } from "./time";
+import { atMinutes, parseWhen, type When } from "./when";
 import type {
   Draft,
   MailThread,
@@ -85,31 +86,116 @@ function parseDays(prompt: string, fallback: number): number {
   return fallback;
 }
 
-function parseDue(prompt: string, now: number, timeZone?: string): number | undefined {
-  const lower = prompt.toLowerCase();
-  if (timeZone) {
-    // Working hours on the user's own calendar, never 2 AM of the wrong day.
-    if (lower.includes("tomorrow")) return atHour(now, 1, 9, timeZone);
-    if (lower.includes("next week")) return atHour(now, 7, 9, timeZone);
-    if (lower.includes("today")) {
-      const evening = atHour(now, 0, 18, timeZone);
-      return evening > now ? evening : atHour(now, 1, 0, timeZone) - 60_000;
-    }
-    return undefined;
-  }
-  if (lower.includes("tomorrow")) return now + DAY;
-  if (lower.includes("next week")) return now + 7 * DAY;
-  if (lower.includes("today")) return now + 6 * 60 * 60 * 1000;
-  return undefined;
+const two = (value: number) => String(value).padStart(2, "0");
+
+/** An instant as the local time that tools take. */
+function localTime(ts: number, timeZone: string): string {
+  const { year, month, day } = localParts(ts, timeZone);
+  const minutes = Math.round((ts - atHour(ts, 0, 0, timeZone)) / 60_000);
+  return `${year}-${two(month)}-${two(day)}T${two(Math.floor(minutes / 60) % 24)}:${two(minutes % 60)}`;
 }
 
-function extractFollowUpTitle(prompt: string, context: PlannerContext): string {
-  const match = prompt.match(
+const localAt = (day: number, minutes: number, timeZone: string) =>
+  `${localTime(day, timeZone).slice(0, 10)}T${two(Math.floor(minutes / 60))}:${two(minutes % 60)}`;
+
+/** Working hours on the user's own calendar, never 2 AM of the wrong day. */
+function parseDue(when: When, now: number, timeZone: string): string | undefined {
+  if (when.day === undefined && when.minutes === undefined) return undefined;
+  const today = atHour(now, 0, 0, timeZone);
+  const day = when.day ?? today;
+  if (when.minutes !== undefined) {
+    // "at 9" said in the afternoon means tomorrow.
+    const passed = when.day === undefined && atMinutes(day, when.minutes, timeZone) <= now;
+    return localAt(passed ? atHour(now, 1, 0, timeZone) : day, when.minutes, timeZone);
+  }
+  if (day !== today) return localAt(day, 9 * 60, timeZone);
+  return localAt(day, atHour(now, 0, 18, timeZone) > now ? 18 * 60 : 24 * 60 - 1, timeZone);
+}
+
+const ADDRESS = /[^\s<>,;:"'()]+@[^\s<>,;:"'()]+\.[a-z]{2,}/gi;
+const polite = "(?:please\\s+|(?:can|could|would) you\\s+(?:please\\s+)?)?";
+const ADD_EVENT = new RegExp(`^${polite}(?:schedule|book|add|create|put|plan|set up)\\b`, "i");
+const NEW_EMAIL = new RegExp(`^${polite}(?:e-?mail|write|send|message|draft|compose)\\b`, "i");
+const EVENT_WORD =
+  /\b(meeting|event|call|appointment|calendar|lunch|dinner|breakfast|coffee|interview|review|session|workshop|visit)\b/i;
+const TASK_WORD = /\b(follow[- ]?ups?|tasks?|to-?dos?|remind(?:er)?)\b/i;
+
+/** "Email ana@x.com about the room saying we need it on Friday" */
+function planNewEmail(prompt: string, addresses: string[]): PlannerResult {
+  const body = extractInstructions(prompt);
+  if (!body) {
+    const question = `What should the email to ${addresses.join(", ")} say?`;
+    return {
+      provider: "rules",
+      steps: [],
+      answer: `${question} For example: “Email ${addresses[0]} about the invoice saying it is paid.”`,
+    };
+  }
+  const about = prompt.match(/\babout\s+(.+?)\s+(?:saying|telling|that)\b/i)?.[1];
+  const sentence = body.charAt(0).toUpperCase() + body.slice(1).replace(/[.!?]?$/, (end) => end || ".");
+  const subject = about ?? body.split(/\s+/).slice(0, 7).join(" ");
+  return {
+    provider: "rules",
+    steps: [
+      {
+        tool: "email.compose",
+        args: {
+          to: addresses.join(", "),
+          subject: (subject.charAt(0).toUpperCase() + subject.slice(1)).replace(/[.!?,;:]+$/, ""),
+          body: `Hello,\n\n${sentence}`,
+        },
+        rationale: "Write a new email as a draft.",
+      },
+    ],
+  };
+}
+
+/** "Add a call with the printer tomorrow at 3pm for 45 minutes" */
+function planEvent(prompt: string, context: PlannerContext, addresses: string[]): PlannerResult {
+  const timeZone = context.timeZone ?? "UTC";
+  const when = parseWhen(prompt.replace(ADDRESS, " "), context.now, timeZone);
+  const title = when.rest
+    .replace(ADD_EVENT, "")
+    .replace(/\b(?:to|in|on) (?:my|the) calendar\b/i, "")
+    .replace(/\b(?:and )?(?:invite|inviting|with)\s*(?=[,.!?]|$)/i, "")
+    .replace(/^\s*(?:an?|the|new)\s+/i, "")
+    .replace(/^\s*(?:event|appointment)\s+(?:called|named|for|about)\s+/i, "")
+    .replace(/[\s,.!?]+$/, "")
+    .trim();
+  const name = title ? title.charAt(0).toUpperCase() + title.slice(1) : "";
+  if (when.minutes === undefined || !name) {
+    return {
+      provider: "rules",
+      steps: [],
+      answer: `${
+        name ? `When should “${name}” start?` : "What is the event, and when does it start?"
+      } Tell me in one go, for example: “Add a call with the printer tomorrow at 3pm for 45 minutes.”`,
+    };
+  }
+  const start = parseDue(when, context.now, timeZone)!;
+  return {
+    provider: "rules",
+    steps: [
+      {
+        tool: "calendar.createEvent",
+        args: {
+          title: name.slice(0, 200),
+          start,
+          durationMinutes: Math.min(Math.max(when.durationMinutes ?? 30, 5), 1440),
+          ...(addresses.length ? { guests: addresses } : {}),
+        },
+        rationale: "Add the event. This changes your calendar, so it waits for approval.",
+      },
+    ],
+  };
+}
+
+function extractFollowUpTitle(text: string, context: PlannerContext): string {
+  const match = text.match(
     /(?:follow[- ]?up|remind me|add (?:a )?task)(?:\s+(?:with|to|about|on|for))?\s+(.+)/i,
   );
   const raw = match?.[1]
     ?.trim()
-    .replace(/\s+(tomorrow|today|next week)$/i, "")
     .replace(/[.?!]$/, "");
   if (raw && raw.length > 1) {
     return raw.charAt(0).toUpperCase() + raw.slice(1);
@@ -144,6 +230,20 @@ export function rulesPlanner(context: PlannerContext): PlannerResult {
 
   const otherIntent = /\b(draft|write|compose|follow[- ]?up|remind|add|create)\b/.test(lower);
   const wantsSend = /^(please\s+)?(send|ship|fire it off)\b/.test(lower) && !otherIntent;
+
+  const addresses = [...new Set(prompt.match(ADDRESS) ?? [])];
+  const aboutMail = /\b(draft|repl(?:y|ies)|e-?mail)\b/i.test(prompt.replace(ADDRESS, " "));
+  if (
+    ADD_EVENT.test(prompt) &&
+    EVENT_WORD.test(prompt) &&
+    !TASK_WORD.test(prompt) &&
+    !aboutMail
+  ) {
+    return planEvent(prompt, context, addresses);
+  }
+  if (addresses.length && NEW_EMAIL.test(prompt) && !/\brepl(?:y|ies)\b/i.test(prompt)) {
+    return planNewEmail(prompt, addresses);
+  }
 
   if (wantsSend) {
     const alreadySent = observations.find((o) => o.tool === "email.sendDraft" && o.ok);
@@ -257,12 +357,14 @@ export function rulesPlanner(context: PlannerContext): PlannerResult {
       /\b(add|create|new|remind me|make|send)\b/.test(lower) ||
       /\bfollow[- ]?up (?:with|to|about|on|for)\b/.test(lower);
     if (wantsCreate) {
-      const dueAt = parseDue(prompt, context.now, context.timeZone);
+      const timeZone = context.timeZone ?? "UTC";
+      const when = parseWhen(prompt, context.now, timeZone);
+      const due = parseDue(when, context.now, timeZone);
       steps.push({
         tool: "tasks.createFollowUp",
         args: {
-          title: extractFollowUpTitle(prompt, context),
-          ...(dueAt ? { dueAt } : {}),
+          title: extractFollowUpTitle(when.rest, context),
+          ...(due ? { due } : {}),
           ...(contact ? { source: contact.from } : {}),
         },
         rationale: "Capture the requested follow-up as a tracked task.",
@@ -315,7 +417,9 @@ export function rulesPlanner(context: PlannerContext): PlannerResult {
       "- “Draft a reply saying I'll get back to them tomorrow”",
       "- “Prepare me for my next meeting”",
       "- “Do I have any conflicts tomorrow?”",
-      "- “Remind me to send the invoice tomorrow”",
+      "- “Remind me to send the invoice tomorrow at 10”",
+      "- “Add a call with the printer on Friday at 3pm”",
+      "- “Email ana@example.com about the invoice saying it is paid”",
     ].join("\n"),
   };
 }

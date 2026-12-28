@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { action, type ActionCtx } from "./_generated/server";
+import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { requireUserId } from "./lib/authz";
 import { runAgentLoop, type LoopOutcome, type PlannerFn, type StepOutcome } from "./lib/agentLoop";
 import { backoffMs, delay, toAgentError, userMessageFor } from "./lib/errors";
@@ -58,6 +58,9 @@ function makePort(
     sendDraft: (id) => ctx.runAction(internal.google.sendDraft, { draftId: id, userId, approvedAt }),
     listEvents: (input) => ctx.runQuery(internal.workspace.listEvents, { ...input, userId }),
     getEvent: (id) => ctx.runQuery(internal.workspace.getEvent, { id, userId }),
+    composeEmail: (input) =>
+      ctx.runMutation(internal.workspace.composeEmail, { ...input, userId, runId }),
+    createEvent: (input) => ctx.runAction(internal.calendar.write, { ...input, userId }),
     createFollowUp: (input) => ctx.runMutation(internal.workspace.createFollowUp, { ...input, userId }),
     listFollowUps: () => ctx.runQuery(internal.workspace.listFollowUps, { userId }),
   };
@@ -662,26 +665,18 @@ export const editMessage = action({
   },
 });
 
-export const resumeRun = action({
+/** Continues a run whose approval was given. Scheduled by the approval itself. */
+export const resumeApproved = internalAction({
   args: { runId: v.id("agentRuns") },
   returns: v.object({ status: runStatusResult }),
   handler: async (ctx, { runId }): Promise<{ status: RunStatus }> => {
-    const userId = await requireUserId(ctx);
-    await ctx.runQuery(internal.ownership.assertRunAccess, { runId, userId });
-
     const state = await ctx.runQuery(internal.agent.resumeState, { runId });
     if (!state) throw new ConvexError("Run not found.");
     const { run, approval, execution } = state;
-    if (run.status !== "awaiting_approval") {
-      return { status: run.status };
-    }
-    if (!approval || approval.status !== "approved") {
-      throw new ConvexError("This step still needs approval.");
-    }
-    if (!execution) throw new ConvexError("Pending execution not found.");
-
+    const { userId } = run;
+    // Claimed in one transaction, so an approved step can only ever run once.
     const claimed: boolean = await ctx.runMutation(internal.agent.claimResume, { runId });
-    if (!claimed) return { status: "running" as const };
+    if (!claimed || !approval || !execution) return { status: run.status };
     const identity = await loadIdentity(ctx, userId);
     const port = makePort(ctx, userId, runId, approval.requestedAt);
 

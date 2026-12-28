@@ -39,7 +39,7 @@ export function WelcomeSteps() {
     setLeaving(true);
     try {
       await finish();
-      router.replace("/");
+      router.replace("/home");
     } catch (cause) {
       setError(messageOf(cause));
       setLeaving(false);

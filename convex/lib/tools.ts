@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseLocalTime } from "./when";
 import type {
   CalendarEvent,
   Draft,
@@ -53,10 +54,34 @@ const conflictsSchema = z.object({
   days: z.number().int().min(1).max(14).optional(),
 });
 
+const LOCAL_TIME = "on the user's own clock, as YYYY-MM-DDTHH:mm";
+
 const followUpSchema = z.object({
   title: z.string().min(2).max(200),
-  dueAt: z.number().optional().describe("Unix timestamp in milliseconds."),
+  due: z.string().optional().describe(`When it is due, ${LOCAL_TIME}.`),
   source: z.string().max(200).optional(),
+});
+
+const composeSchema = z.object({
+  to: z.string().min(3).max(2000).describe("One or more email addresses, separated by commas."),
+  subject: z.string().min(1).max(300),
+  body: z
+    .string()
+    .min(1)
+    .max(8000)
+    .describe("The text with a greeting. The user's name is added at the end if it is missing."),
+});
+
+const eventSchema = z.object({
+  title: z.string().min(1).max(200),
+  start: z.string().describe(`When it starts, ${LOCAL_TIME}.`),
+  durationMinutes: z.number().int().min(5).max(1440).optional().describe("Defaults to 30."),
+  location: z.string().max(300).optional(),
+  guests: z
+    .array(z.string().max(254))
+    .max(20)
+    .optional()
+    .describe("Email addresses to invite. Only people the user named."),
 });
 
 const emptySchema = z.object({});
@@ -136,6 +161,19 @@ async function resolveThread(
     limit: 1,
   });
   return matches[0] ?? null;
+}
+
+function readEvent(args: z.infer<typeof eventSchema>, ctx: ToolContext) {
+  const start = parseLocalTime(args.start, ctx.timeZone ?? "UTC");
+  if (start === null) return null;
+  return {
+    title: args.title.trim(),
+    start,
+    end: start + (args.durationMinutes ?? 30) * 60_000,
+    allDay: false,
+    location: args.location?.trim() ?? "",
+    guests: args.guests ?? [],
+  };
 }
 
 function overlaps(a: CalendarEvent, b: CalendarEvent): boolean {
@@ -264,6 +302,36 @@ const definitions: AnyTool[] = [
     },
   },
   {
+    name: "email.compose",
+    label: "Write email",
+    category: "email",
+    description:
+      "Write a new email to an address the user gave, as a draft. Use email.draftReply to answer an existing thread. This is safe: the draft is never sent without explicit approval.",
+    requiresApproval: false,
+    sideEffect: true,
+    schema: composeSchema,
+    run: async (args, ctx) => {
+      const name = ctx.userName?.trim();
+      const text = args.body.trim();
+      const signed = !name || text.toLowerCase().endsWith(name.toLowerCase());
+      try {
+        const draft = await ctx.port.composeEmail({
+          to: args.to,
+          subject: args.subject,
+          body: signed ? text : `${text}\n\nBest,\n${name}`,
+        });
+        return {
+          ok: true,
+          summary: `Wrote an email to **${draft.to}** — “${draft.subject}”. It's saved as a draft and hasn't been sent.`,
+          data: { draft },
+        };
+      } catch (error) {
+        const reason = cleanErrorMessage(error, "The draft could not be saved.");
+        return { ok: false, error: reason, summary: reason };
+      }
+    },
+  },
+  {
     name: "email.sendDraft",
     label: "Send email",
     category: "email",
@@ -280,9 +348,9 @@ const definitions: AnyTool[] = [
           detail: `No draft matches “${args.draftId}”, so this send cannot run.`,
         };
       }
-      const thread = await ctx.port.getMailThread(draft.threadId);
+      const thread = draft.threadId ? await ctx.port.getMailThread(draft.threadId) : null;
       return {
-        title: `Send reply to ${thread?.from ?? "recipient"}`,
+        title: thread ? `Send reply to ${thread.from}` : `Send email to ${draft.to}`,
         detail: `To: ${draft.to}\nSubject: ${draft.subject}\n\n${draft.body}`,
       };
     },
@@ -454,6 +522,57 @@ const definitions: AnyTool[] = [
     },
   },
   {
+    name: "calendar.createEvent",
+    label: "Add event",
+    category: "calendar",
+    description:
+      "Add an event to the user's calendar and invite guests by email. Always requires explicit human approval first.",
+    requiresApproval: true,
+    sideEffect: true,
+    schema: eventSchema,
+    describeApproval: async (args, ctx) => {
+      const event = readEvent(args, ctx);
+      if (!event) {
+        return { title: "Add an event", detail: `“${args.start}” isn't a time, so this can't run.` };
+      }
+      return {
+        title: `Add “${event.title}”`,
+        detail: [
+          `When: ${formatEventTime(event.start, ctx.timeZone)}, ${args.durationMinutes ?? 30} minutes`,
+          ...(event.location ? [`Where: ${event.location}`] : []),
+          event.guests.length
+            ? `Invites sent to: ${event.guests.join(", ")}`
+            : "Nobody else is invited.",
+        ].join("\n"),
+      };
+    },
+    run: async (args, ctx) => {
+      const event = readEvent(args, ctx);
+      if (!event) {
+        return {
+          ok: false,
+          error: "Not a valid time.",
+          summary: `“${args.start}” isn't a time I can use, so nothing was added.`,
+        };
+      }
+      try {
+        const saved = await ctx.port.createEvent(event);
+        return {
+          ok: true,
+          summary: `Added **${saved.title}** to your ${
+            saved.inGoogle ? "Google Calendar" : "Orbit calendar"
+          } — ${formatEventTime(saved.start, ctx.timeZone)}.${
+            event.guests.length ? ` Invites went to ${event.guests.join(", ")}.` : ""
+          }`,
+          data: { event: saved },
+        };
+      } catch (error) {
+        const reason = cleanErrorMessage(error, "The event could not be added.");
+        return { ok: false, error: reason, summary: `The event wasn't added: ${reason}` };
+      }
+    },
+  },
+  {
     name: "tasks.createFollowUp",
     label: "Create follow-up",
     category: "tasks",
@@ -464,7 +583,7 @@ const definitions: AnyTool[] = [
     run: async (args, ctx) => {
       const task = await ctx.port.createFollowUp({
         title: args.title,
-        dueAt: args.dueAt,
+        dueAt: args.due ? (parseLocalTime(args.due, ctx.timeZone ?? "UTC") ?? undefined) : undefined,
         source: args.source,
       });
       return {

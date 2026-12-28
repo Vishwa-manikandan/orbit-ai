@@ -54,20 +54,43 @@ test("follow-ups can be added, edited, finished and deleted", async () => {
   await add("Call the printer");
 });
 
-test("events can be added and removed", async () => {
+test("events are saved to Google, changed and deleted", async ({}, info) => {
+  // Both projects share one stand-in for Google Calendar too.
+  const title = `Studio day ${info.project.name}`;
+  const dialog = page.getByRole("dialog");
   await openPage(page, "Calendar");
   await page.getByRole("button", { name: "Next week" }).click();
   await page.getByRole("button", { name: "Add event" }).click();
-  await page.getByLabel("Title").fill("Studio day");
-  await page.getByLabel("To", { exact: true }).fill("08:00");
-  await page.getByRole("dialog").getByRole("button", { name: "Add event" }).click();
-  await expect(page.getByRole("dialog").getByRole("alert")).toHaveText(/end after it starts/);
-  await page.getByLabel("To", { exact: true }).fill("10:30");
-  await page.getByRole("dialog").getByRole("button", { name: "Add event" }).click();
-  await expect(page.getByRole("heading", { name: "Studio day" })).toBeVisible();
-  await expect(page.getByText("1 h 30 min")).toBeVisible();
-  await page.getByRole("button", { name: "Delete Studio day" }).click();
-  await expect(page.getByRole("heading", { name: "Studio day" })).toBeHidden();
+  await dialog.getByLabel("Title").fill(title);
+  await dialog.getByLabel("To", { exact: true }).fill("08:00");
+  await dialog.getByRole("button", { name: "Add event" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText(/end after it starts/);
+  await dialog.getByLabel("To", { exact: true }).fill("10:30");
+  await dialog.getByLabel("Guests, optional").fill("ana@x.test");
+  await dialog.getByRole("button", { name: "Add event" }).click();
+  await page.getByRole("button", { name: new RegExp(title) }).click();
+  await expect(dialog).toContainText("9:00 AM to 10:30 AM");
+  await expect(dialog).toContainText("ana@x.test");
+
+  await dialog.getByRole("button", { name: "Edit" }).click();
+  await dialog.getByLabel("Title").fill(`${title} moved`);
+  await dialog.getByLabel("All day").check();
+  await dialog.getByRole("button", { name: "Save changes" }).click();
+  await page.getByRole("button", { name: new RegExp(`${title} moved`) }).click();
+  await expect(dialog).toContainText("all day");
+  await dialog.getByRole("button", { name: "Delete" }).click();
+  await dialog.getByRole("button", { name: "Delete event" }).click();
+  await expect(page.getByRole("button", { name: new RegExp(title) })).toBeHidden();
+});
+
+test("Orbit adds an event only after approval", async ({}, info) => {
+  const title = `Call with ${info.project.name}`;
+  await openPage(page, "Chat");
+  await sendMessage(page, `Add a ${title} tomorrow at 3pm for 45 minutes`);
+  const card = page.getByTestId("approval-card");
+  await expect(card).toContainText(`Add “${title}”`);
+  await card.getByRole("button", { name: "Approve and add" }).click();
+  await expect(page.getByTestId("chat-transcript")).toContainText("to your Google Calendar");
 });
 
 test("a reply Orbit drafts is sent only after approval, once", async () => {
@@ -76,11 +99,11 @@ test("a reply Orbit drafts is sent only after approval, once", async () => {
   await expect(page.getByTestId("chat-transcript")).toContainText("Lena Ortiz");
   await sendMessage(page, `Draft a reply to Lena saying confirmed ${words}`);
   await sendMessage(page, "send it");
-  await expect(page.getByTestId("approval-card")).toContainText("To: lena@harborstudio.test");
+  await expect(page.getByTestId("approval-card").last()).toContainText("To: lena@harborstudio.test");
   expect(await sentWith(words)).toHaveLength(0);
 
   // The same request is waiting on the home screen.
-  await page.goto("/");
+  await page.goto("/home");
   await expect(page.getByTestId("brief")).toHaveText(/^One approval and two emails need you/);
   await page.getByRole("button", { name: "Approve", exact: true }).dblclick();
   await expect(page.getByTestId("brief")).toHaveText(/^One email needs you today\./);
@@ -107,6 +130,41 @@ test("a reply can be edited and sent from the inbox", async () => {
   await expect(page.getByText("Your reply was sent.")).toBeVisible();
   const [mail] = await sentWith(`Wednesday ${words}`);
   expect(mail.threadId).toBe("t-workshop");
+});
+
+test("a new email is saved while you write, and sent when you say so", async () => {
+  await openPage(page, "Inbox");
+  await page.getByRole("button", { name: "New email" }).click();
+  await page.getByLabel("To", { exact: true }).fill("ana@x.test, bo@y.test");
+  await page.getByLabel("Subject").fill("A new start");
+  await page.getByLabel("Your email").fill(`Hello ${words}`);
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+
+  await page.reload();
+  await page.getByRole("button", { name: /^Drafts/ }).click();
+  await page.getByRole("button", { name: /A new start/ }).click();
+  await expect(page.getByLabel("Your email")).toHaveValue(`Hello ${words}`);
+  await page.getByRole("button", { name: "Send…" }).click();
+  await expect(page.getByRole("dialog")).toContainText("ana@x.test, bo@y.test");
+  await page.getByRole("button", { name: "Send now" }).click();
+  await expect(page.getByText("Your email was sent", { exact: true })).toBeVisible();
+  const [mail] = await sentWith(`Hello ${words}`);
+  expect(mail.mime).toContain("To: ana@x.test, bo@y.test");
+});
+
+test("attachments download, and an email can be marked as done", async () => {
+  await page.goto("/inbox");
+  await page.getByRole("button", { name: /Invoice for November/ }).click();
+  const [file] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: /^Download invoice\.txt/ }).click(),
+  ]);
+  expect(file.suggestedFilename()).toBe("invoice.txt");
+
+  await page.getByRole("button", { name: "I still need to answer" }).click();
+  await expect(page.getByRole("button", { name: "No answer needed" })).toBeVisible();
+  await page.getByRole("button", { name: "No answer needed" }).click();
+  await expect(page.getByRole("button", { name: "I still need to answer" })).toBeVisible();
 });
 
 test("the ask bar starts a conversation from anywhere", async () => {

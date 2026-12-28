@@ -12,6 +12,9 @@ import { fileURLToPath } from "node:url";
 const HOUR = 3_600_000;
 const b64url = (text) => Buffer.from(text, "utf8").toString("base64url");
 
+const INVOICE_TEXT =
+  "Hello,\n\nCould you confirm the November invoice before Friday? The total is 1,240 euros.\n\nLena";
+
 const message = (id, headers, body, sentAt, labelIds, extra = {}) => ({
   id,
   internalDate: String(sentAt),
@@ -43,9 +46,21 @@ export function createFakeGoogle({ now = Date.now(), account = "you@orbit.test" 
               Subject: "Invoice for November",
               "Message-ID": "<inv-1@harborstudio.test>",
             },
-            "Hello,\n\nCould you confirm the November invoice before Friday? The total is 1,240 euros.\n\nLena",
+            INVOICE_TEXT,
             now - 2 * HOUR,
             ["INBOX", "UNREAD", "IMPORTANT"],
+            {
+              mimeType: "multipart/mixed",
+              parts: [
+                { partId: "0", mimeType: "text/plain", body: { data: b64url(INVOICE_TEXT) } },
+                {
+                  partId: "1",
+                  mimeType: "text/plain",
+                  filename: "invoice.txt",
+                  body: { attachmentId: "att-1", size: 22 },
+                },
+              ],
+            },
           ),
         ],
       },
@@ -93,6 +108,8 @@ export function createFakeGoogle({ now = Date.now(), account = "you@orbit.test" 
   const events = [
     {
       id: "e-review",
+      organizer: { self: true },
+      htmlLink: "https://calendar.test/e-review",
       summary: "Design review",
       start: { dateTime: at(1) },
       end: { dateTime: at(1, 45) },
@@ -105,6 +122,7 @@ export function createFakeGoogle({ now = Date.now(), account = "you@orbit.test" 
     },
     {
       id: "e-overlap",
+      organizer: { email: "supplier@fieldnotes.test" },
       summary: "Supplier call",
       start: { dateTime: at(1, 30) },
       end: { dateTime: at(2) },
@@ -120,9 +138,18 @@ export function createFakeGoogle({ now = Date.now(), account = "you@orbit.test" 
   ];
 
   const sent = [];
-  const state = { failSend: 0, revoked: false, tokenRequests: 0, threadReads: 0 };
+  const calendarWrites = [];
+  const state = {
+    failSend: 0,
+    failCalendar: 0,
+    eventCount: 0,
+    revoked: false,
+    tokenRequests: 0,
+    threadReads: 0,
+    revokeRequests: 0,
+  };
   const scopes =
-    "openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events.readonly";
+    "openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events";
 
   async function handle(method, url, readBody) {
     const { pathname, searchParams } = new URL(url);
@@ -149,6 +176,7 @@ export function createFakeGoogle({ now = Date.now(), account = "you@orbit.test" 
       });
     }
     if (pathname === "/revoke") {
+      state.revokeRequests += 1;
       return json(200, {});
     }
     if (pathname === "/gmail/v1/users/me/profile") return json(200, { emailAddress: account });
@@ -168,7 +196,48 @@ export function createFakeGoogle({ now = Date.now(), account = "you@orbit.test" 
       sent.push({ threadId, mime: Buffer.from(raw, "base64url").toString("utf8") });
       return json(200, { id: `sent-${sent.length}`, threadId });
     }
-    if (pathname === "/calendar/v3/calendars/primary/events") return json(200, { items: events });
+    if (pathname.startsWith("/gmail/v1/users/me/messages/")) {
+      const [id, kind] = pathname.slice("/gmail/v1/users/me/messages/".length).split("/");
+      if (kind === "attachments") return json(200, { data: b64url("Total: 1,240 euros OK\n") });
+      const found = [...threads.values()].flatMap((item) => item.messages).find((m) => m.id === id);
+      return found ? json(200, found) : json(404, { error: { message: "Not found" } });
+    }
+    const calendar = "/calendar/v3/calendars/primary/events";
+    if (pathname === calendar && method === "GET") {
+      const [from, to] = ["timeMin", "timeMax"].map((name) => Date.parse(searchParams.get(name)));
+      const time = (value) => Date.parse(value.dateTime ?? value.date);
+      const items = events.filter((item) => time(item.end) > from && time(item.start) < to);
+      return json(200, { items });
+    }
+    if (pathname === calendar && method === "POST") {
+      if (state.failCalendar) return json(state.failCalendar, { error: { message: "Refused" } });
+      const id = `e-new-${(state.eventCount += 1)}`;
+      const event = {
+        id,
+        organizer: { self: true },
+        htmlLink: `https://calendar.test/${id}`,
+        ...JSON.parse(await readBody()),
+      };
+      events.push(event);
+      calendarWrites.push({ method, id, sendUpdates: searchParams.get("sendUpdates") });
+      return json(200, event);
+    }
+    if (pathname.startsWith(`${calendar}/`)) {
+      const index = events.findIndex((item) => item.id === pathname.split("/").pop());
+      if (index < 0) return json(410, { error: { message: "Resource has been deleted" } });
+      if (method === "GET") return json(200, events[index]);
+      calendarWrites.push({
+        method,
+        id: events[index].id,
+        sendUpdates: searchParams.get("sendUpdates"),
+      });
+      if (method === "DELETE") {
+        events.splice(index, 1);
+        return { status: 204 };
+      }
+      Object.assign(events[index], JSON.parse(await readBody()));
+      return json(200, events[index]);
+    }
     if (pathname === "/__sent") return json(200, sent);
     return json(404, { error: { message: `No fake for ${pathname}` } });
   }
@@ -178,11 +247,12 @@ export function createFakeGoogle({ now = Date.now(), account = "you@orbit.test" 
     state,
     threads,
     events,
+    calendarWrites,
     handle,
     /** Drop-in for global fetch in unit tests. */
     fetch: async (url, init = {}) => {
       const result = await handle(init.method ?? "GET", String(url), async () => init.body ?? "");
-      return new Response(JSON.stringify(result.body ?? {}), {
+      return new Response(result.status === 204 ? null : JSON.stringify(result.body ?? {}), {
         status: result.status,
         headers: { "Content-Type": "application/json" },
       });
@@ -208,6 +278,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       "Content-Type": "application/json",
       ...(result.location ? { Location: result.location } : {}),
     });
-    response.end(JSON.stringify(result.body ?? {}));
+    response.end(result.status === 204 ? undefined : JSON.stringify(result.body ?? {}));
   }).listen(port, "127.0.0.1", () => console.log(`Fake Google on http://127.0.0.1:${port}`));
 }

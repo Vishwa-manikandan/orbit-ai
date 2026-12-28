@@ -2,6 +2,7 @@ import { ConvexError, v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { owned } from "./lib/authz";
+import { parseRecipients } from "./lib/email";
 import { DAY } from "./lib/time";
 import type { CalendarEvent, Draft, FollowUp, MailThread } from "./lib/types";
 
@@ -123,6 +124,33 @@ export const createDraft = internalMutation({
       mailThreadId: thread._id,
       to: thread.replyTo,
       subject: subject.slice(0, 300),
+      body: body.slice(0, 8000),
+      status: "draft",
+      createdAt: now,
+      updatedAt: now,
+      runId,
+    });
+    return mapDraft((await ctx.db.get(draftId))!);
+  },
+});
+
+/** A new email that is not an answer to anything. */
+export const composeEmail = internalMutation({
+  args: {
+    userId: v.id("users"),
+    to: v.string(),
+    subject: v.string(),
+    body: v.string(),
+    runId: v.optional(v.id("agentRuns")),
+  },
+  handler: async (ctx, { userId, to, subject, body, runId }) => {
+    const recipients = parseRecipients(to);
+    if (!recipients.ok) throw new ConvexError(recipients.error);
+    const now = Date.now();
+    const draftId = await ctx.db.insert("drafts", {
+      userId,
+      to: recipients.list.join(", "),
+      subject: subject.replace(/\s+/g, " ").trim().slice(0, 300),
       body: body.slice(0, 8000),
       status: "draft",
       createdAt: now,

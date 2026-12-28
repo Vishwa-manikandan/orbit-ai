@@ -6,7 +6,7 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { cn } from "@/lib/utils";
 import { Badge, type BadgeVariant } from "./ui/badge";
-import { dueState } from "@/lib/format";
+import { dueState, type DueState } from "@/lib/format";
 
 export function TaskCheck({
   id,
@@ -42,11 +42,10 @@ export function TaskCheck({
   );
 }
 
-const due: Record<ReturnType<typeof dueState>, { label: string; variant: BadgeVariant }> = {
+const due: Record<Exclude<DueState, "none">, { label: string; variant: BadgeVariant }> = {
   overdue: { label: "Overdue", variant: "danger" },
   today: { label: "Today", variant: "amber" },
   upcoming: { label: "Upcoming", variant: "working" },
-  none: { label: "No date", variant: "neutral" },
 };
 
 export function TaskBadge({
@@ -60,9 +59,10 @@ export function TaskBadge({
   now: number;
   timeZone: string;
 }) {
-  const meta = done
-    ? { label: "Done", variant: "success" as const }
-    : due[dueState(dueAt, now, timeZone)];
+  const state = dueState(dueAt, now, timeZone);
+  if (!done && state === "none") return null;
+  const meta =
+    done || state === "none" ? { label: "Done", variant: "success" as const } : due[state];
   return (
     <Badge variant={meta.variant} dot>
       {meta.label}
