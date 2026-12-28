@@ -183,18 +183,18 @@ export function WeekGrid({
                         width: `calc(${100 / count}% - 4px)`,
                       }}
                       className={cn(
-                        "absolute overflow-hidden rounded-lg pr-1.5 pl-3.5 text-left text-xs leading-4 before:absolute before:inset-y-1.5 before:left-1.5 before:w-0.5 before:rounded-full hover:brightness-95",
-                        height > 30 && "py-1",
+                        "absolute flex flex-col overflow-hidden rounded-lg pr-1.5 pl-3.5 text-left text-xs leading-4 before:absolute before:inset-y-1.5 before:left-1.5 before:w-0.5 before:rounded-full hover:brightness-95",
+                        height > 30 ? "py-1" : "justify-center",
                         tone(event),
                       )}
                     >
                       <span
-                        className={cn("block font-medium", height > 60 ? "line-clamp-2" : "truncate")}
+                        className={cn("w-full font-medium", height > 60 ? "line-clamp-2" : "truncate")}
                       >
                         {event.title}
                       </span>
                       {height > 40 && (
-                        <span className="block truncate text-fog">
+                        <span className="w-full truncate text-fog">
                           {formatTime(event.start, timeZone)}
                         </span>
                       )}

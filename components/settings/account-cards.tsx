@@ -139,22 +139,22 @@ export function SignInCard() {
   return (
     <Card>
       <CardHeader title="Signing in" />
-      <dl className="mt-3 divide-y divide-line">
+      <div className="mt-3 divide-y divide-line">
         <div className="flex items-center gap-3 pb-3">
           <div className="min-w-0 flex-1">
-            <dt className="text-sm font-medium">Email</dt>
-            <dd className="truncate text-[13px] text-muted">{me.email}</dd>
+            <h3 className="text-sm font-medium">Email</h3>
+            <p className="truncate text-[13px] text-muted">{me.email}</p>
           </div>
           <Button onClick={() => setOpen("email")}>Change email</Button>
         </div>
         <div className="flex items-center gap-3 pt-3">
           <div className="min-w-0 flex-1">
-            <dt className="text-sm font-medium">Password</dt>
-            <dd className="text-[13px] text-muted">Changing it signs out other devices</dd>
+            <h3 className="text-sm font-medium">Password</h3>
+            <p className="text-[13px] text-muted">Changing it signs out other devices</p>
           </div>
           <Button onClick={() => setOpen("password")}>Change password</Button>
         </div>
-      </dl>
+      </div>
       {open && (
         <Modal
           title={open === "email" ? "Change your email" : "Change your password"}

@@ -62,7 +62,7 @@ test("signs up, signs out, and signs back in to the page that was asked for", as
 
   // And leave for good.
   await page.goto("/settings");
-  await expect(page.getByRole("definition").filter({ hasText: moved })).toBeVisible();
+  await expect(page.getByText(moved).first()).toBeVisible();
   await page.getByRole("button", { name: "Delete…" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Your password").fill("not the password");
