@@ -36,6 +36,17 @@ function offsetAt(ts: number, timeZone: string): number {
   return asUtc - Math.floor(ts / 1000) * 1000;
 }
 
+/** The date on the user's calendar. Sunday is weekday 0. */
+export function localParts(ts: number, timeZone: string) {
+  const local = new Date(ts + offsetAt(ts, timeZone));
+  return {
+    year: local.getUTCFullYear(),
+    month: local.getUTCMonth() + 1,
+    day: local.getUTCDate(),
+    weekday: local.getUTCDay(),
+  };
+}
+
 /** The instant a wall-clock time happens in a zone. Correct across DST changes. */
 export function zonedTime(
   year: number,

@@ -10,40 +10,46 @@ import {
   type ActionCtx,
 } from "./_generated/server";
 import { owned, requireUserId } from "./lib/authz";
-import { decryptSecret, encryptSecret, randomToken, sha256 } from "./lib/crypto";
+import { calendarEventFields, mailMessage } from "./schema";
+import { base64UrlToBytes, decryptSecret, encryptSecret, randomToken, sha256 } from "./lib/crypto";
 import { siteUrl } from "./lib/env";
 import { toEventRecord, type GoogleEvent } from "./lib/google/calendar";
 import {
   GOOGLE_SCOPES,
   GoogleError,
-  googleConfig,
   googleFetch,
   requestToken,
   type GoogleConfig,
 } from "./lib/google/client";
-import { buildReply, toMailRecord, type GmailThread, type MailRecord } from "./lib/google/gmail";
+import {
+  buildMessage,
+  findAttachment,
+  toMailRecord,
+  type GmailMessage,
+  type GmailThread,
+  type MailRecord,
+} from "./lib/google/gmail";
+import {
+  accessTokenFor,
+  googleMessage,
+  openSession,
+  readConfig,
+  requireConfig,
+} from "./lib/google/session";
+import { limiter } from "./lib/limits";
 import { DAY } from "./lib/time";
 
 const STATE_TTL_MS = 10 * 60 * 1000;
 const SYNC_LOCK_MS = 5 * 60 * 1000;
 const MAX_THREADS = 40;
 const FETCH_CONCURRENCY = 5;
-
-function config(): GoogleConfig | null {
-  return googleConfig(process.env as Record<string, string | undefined>);
-}
-
-function requireConfig(): GoogleConfig {
-  const value = config();
-  if (!value) throw new ConvexError("Google isn't set up on this Orbit server yet.");
-  return value;
-}
+const CALENDAR_DAYS_BACK = 7;
+const CALENDAR_DAYS_AHEAD = 60;
+const CALENDAR_PAGES = 4;
+/** Larger files are opened in Gmail; an action can only hold so much in memory. */
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 
 const redirectUri = () => `${siteUrl()}/connect/google`;
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : "Google sync failed.";
-}
 
 // ---------------------------------------------------------------- status
 
@@ -57,7 +63,7 @@ export const status = query({
       .first();
     return {
       /** False when the person running this server has not added Google keys. */
-      available: config() !== null,
+      available: readConfig() !== null,
       connection: connection
         ? {
             email: connection.email,
@@ -155,7 +161,10 @@ export const saveConnection = internalMutation({
     if (existing) {
       // A different mailbox must not inherit the previous one's mail.
       if (existing.email !== args.email) {
-        await ctx.scheduler.runAfter(0, internal.google.purge, { userId: args.userId });
+        await ctx.scheduler.runAfter(0, internal.google.purge, {
+          userId: args.userId,
+          before: Date.now(),
+        });
       }
       await ctx.db.delete(existing._id);
     }
@@ -213,7 +222,7 @@ export const finishConnect = action({
       });
     } catch (error) {
       if (error instanceof ConvexError) throw error;
-      console.error("Google connect failed:", messageOf(error));
+      console.error("Google connect failed:", googleMessage(error));
       throw new ConvexError("Google didn't complete the connection. Please try again.");
     }
     await ctx.scheduler.runAfter(0, internal.google.sync, { userId });
@@ -223,13 +232,17 @@ export const finishConnect = action({
 
 // ---------------------------------------------------------------- disconnect
 
-/** Removes everything that came from Google, in batches a transaction can hold. */
+/**
+ * Removes everything that came from Google, in batches a transaction can hold.
+ * Only what was stored before the cutoff goes, so the first sync of a newly
+ * connected mailbox is never swept away with the old one.
+ */
 export const purge = internalMutation({
-  args: { userId: v.id("users") },
-  handler: async (ctx, { userId }) => {
+  args: { userId: v.id("users"), before: v.number() },
+  handler: async (ctx, { userId, before }) => {
     const mail = await ctx.db
       .query("mailThreads")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .withIndex("by_user_created", (q) => q.eq("userId", userId).lt("_creationTime", before))
       .take(25);
     for (const thread of mail) {
       const drafts = await ctx.db
@@ -241,11 +254,21 @@ export const purge = internalMutation({
     }
     const events = await ctx.db
       .query("calendarEvents")
-      .withIndex("by_external", (q) => q.eq("userId", userId).gt("externalId", ""))
+      .withIndex("by_source", (q) =>
+        q.eq("userId", userId).eq("source", "google").lt("_creationTime", before),
+      )
       .take(100);
     for (const event of events) await ctx.db.delete(event._id);
-    if (mail.length === 25 || events.length === 100) {
-      await ctx.scheduler.runAfter(0, internal.google.purge, { userId });
+    // Emails written from scratch belong to the mailbox they were written for.
+    const drafts = await ctx.db
+      .query("drafts")
+      .withIndex("by_user_thread", (q) =>
+        q.eq("userId", userId).eq("mailThreadId", undefined).lt("_creationTime", before),
+      )
+      .take(50);
+    for (const draft of drafts) await ctx.db.delete(draft._id);
+    if (mail.length === 25 || events.length === 100 || drafts.length === 50) {
+      await ctx.scheduler.runAfter(0, internal.google.purge, { userId, before });
     }
   },
 });
@@ -266,7 +289,33 @@ export const removeConnection = internalMutation({
       detail: "Access revoked and synced mail and events deleted.",
       createdAt: Date.now(),
     });
-    await ctx.scheduler.runAfter(0, internal.google.purge, { userId });
+    await ctx.scheduler.runAfter(0, internal.google.purge, { userId, before: Date.now() });
+  },
+});
+
+/** Tells Google to end the access. Best effort: the local copy goes either way. */
+export const revokeAccess = internalAction({
+  args: { userId: v.id("users") },
+  returns: v.null(),
+  handler: async (ctx, { userId }) => {
+    const connection: Doc<"connections"> | null = await ctx.runQuery(
+      internal.google.connectionFor,
+      { userId },
+    );
+    const google = readConfig();
+    if (!connection || !google) return null;
+    try {
+      const token = await decryptSecret(connection.refreshToken, google.encryptionKey, userId);
+      await fetch(google.endpoints.revoke, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token }).toString(),
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch (error) {
+      console.warn("Could not revoke Google access:", googleMessage(error));
+    }
+    return null;
   },
 });
 
@@ -275,26 +324,7 @@ export const disconnect = action({
   returns: v.null(),
   handler: async (ctx) => {
     const userId = await requireUserId(ctx);
-    const connection: Doc<"connections"> | null = await ctx.runQuery(
-      internal.google.connectionFor,
-      { userId },
-    );
-    if (!connection) return null;
-    const google = config();
-    if (google) {
-      // Best effort: the local copy goes away even if Google can't be reached.
-      try {
-        const token = await decryptSecret(connection.refreshToken, google.encryptionKey, userId);
-        await fetch(google.endpoints.revoke, {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({ token }).toString(),
-          signal: AbortSignal.timeout(10_000),
-        });
-      } catch (error) {
-        console.warn("Could not revoke Google access:", messageOf(error));
-      }
-    }
+    await ctx.runAction(internal.google.revokeAccess, { userId });
     await ctx.runMutation(internal.google.removeConnection, { userId });
     return null;
   },
@@ -325,31 +355,6 @@ export const markReconnect = internalMutation({
     }
   },
 });
-
-/** A usable access token, refreshed when it is about to expire. */
-async function accessTokenFor(
-  ctx: ActionCtx,
-  google: GoogleConfig,
-  connection: Doc<"connections">,
-): Promise<string> {
-  if (connection.accessTokenExpiresAt > Date.now() + 60_000) {
-    return decryptSecret(connection.accessToken, google.encryptionKey, connection.userId);
-  }
-  const tokens = await requestToken(google, {
-    grant_type: "refresh_token",
-    refresh_token: await decryptSecret(
-      connection.refreshToken,
-      google.encryptionKey,
-      connection.userId,
-    ),
-  });
-  await ctx.runMutation(internal.google.updateAccessToken, {
-    connectionId: connection._id,
-    accessToken: await encryptSecret(tokens.access_token, google.encryptionKey, connection.userId),
-    accessTokenExpiresAt: Date.now() + tokens.expires_in * 1000,
-  });
-  return tokens.access_token;
-}
 
 // ---------------------------------------------------------------- sync
 
@@ -406,7 +411,7 @@ const mailRecord = v.object({
   receivedAt: v.number(),
   lastMessageId: v.optional(v.string()),
   references: v.optional(v.string()),
-  messages: v.array(v.object({ from: v.string(), body: v.string(), sentAt: v.number() })),
+  messages: v.array(mailMessage),
 });
 
 export const saveMail = internalMutation({
@@ -423,8 +428,17 @@ export const saveMail = internalMutation({
           q.eq("userId", userId).eq("externalId", record.externalId),
         )
         .first();
-      if (existing) await ctx.db.replace(existing._id, { userId, ...record });
-      else await ctx.db.insert("mailThreads", { userId, ...record });
+      if (existing) {
+        // "Nothing to do" holds until someone writes again.
+        const handled = (existing.handledAt ?? 0) >= record.receivedAt;
+        await ctx.db.replace(existing._id, {
+          userId,
+          ...record,
+          ...(handled ? { handledAt: existing.handledAt, needsAttention: false } : {}),
+        });
+      } else {
+        await ctx.db.insert("mailThreads", { userId, ...record });
+      }
     }
   },
 });
@@ -460,26 +474,20 @@ export const pruneMail = internalMutation({
 export const saveEvents = internalMutation({
   args: {
     connectionId: v.id("connections"),
-    events: v.array(
-      v.object({
-        externalId: v.string(),
-        title: v.string(),
-        start: v.number(),
-        end: v.number(),
-        allDay: v.boolean(),
-        location: v.string(),
-        attendees: v.array(v.object({ name: v.string(), email: v.string() })),
-        description: v.string(),
-      }),
-    ),
+    events: v.array(v.object(calendarEventFields)),
+    /** The span Google was asked about. Events outside it are left alone. */
+    from: v.number(),
+    to: v.number(),
+    /** An event added in Orbit while the sync ran is newer than its list. */
+    listedAt: v.number(),
   },
-  handler: async (ctx, { connectionId, events }) => {
+  handler: async (ctx, { connectionId, events, from, to, listedAt }) => {
     const connection = await ctx.db.get(connectionId);
     if (!connection) return;
     const { userId } = connection;
     const existing = await ctx.db
       .query("calendarEvents")
-      .withIndex("by_external", (q) => q.eq("userId", userId).gt("externalId", ""))
+      .withIndex("by_source", (q) => q.eq("userId", userId).eq("source", "google"))
       .collect();
     const byId = new Map(existing.map((doc) => [doc.externalId!, doc]));
     for (const event of events) {
@@ -489,7 +497,10 @@ export const saveEvents = internalMutation({
       else await ctx.db.insert("calendarEvents", value);
       byId.delete(event.externalId);
     }
-    for (const doc of byId.values()) await ctx.db.delete(doc._id);
+    for (const doc of byId.values()) {
+      const listed = doc.end > from && doc.start < to && doc._creationTime < listedAt;
+      if (listed) await ctx.db.delete(doc._id);
+    }
   },
 });
 
@@ -544,16 +555,18 @@ async function syncCalendar(
     userId: connection.userId,
   });
   const now = Date.now();
+  const from = now - CALENDAR_DAYS_BACK * DAY;
+  const to = now + CALENDAR_DAYS_AHEAD * DAY;
   const items: GoogleEvent[] = [];
   let pageToken: string | undefined;
-  for (let page = 0; page < 4; page += 1) {
+  for (let page = 0; page < CALENDAR_PAGES; page += 1) {
     const result: { items?: GoogleEvent[]; nextPageToken?: string } = await googleFetch(
       token,
       `${google.endpoints.calendar}/calendars/primary/events?${new URLSearchParams({
         singleEvents: "true",
         orderBy: "startTime",
-        timeMin: new Date(now - DAY).toISOString(),
-        timeMax: new Date(now + 30 * DAY).toISOString(),
+        timeMin: new Date(from).toISOString(),
+        timeMax: new Date(to).toISOString(),
         maxResults: "250",
         ...(pageToken ? { pageToken } : {}),
       })}`,
@@ -562,16 +575,21 @@ async function syncCalendar(
     pageToken = result.nextPageToken;
     if (!pageToken) break;
   }
+  const events = items.flatMap((item) => toEventRecord(item, timeZone) ?? []);
   await ctx.runMutation(internal.google.saveEvents, {
     connectionId: connection._id,
-    events: items.flatMap((item) => toEventRecord(item, timeZone) ?? []),
+    events,
+    from,
+    // With pages left over, Google only told us about events up to the last one.
+    to: pageToken ? (events.at(-1)?.start ?? from) : to,
+    listedAt: now,
   });
 }
 
 export const sync = internalAction({
   args: { userId: v.id("users") },
   handler: async (ctx, { userId }) => {
-    const google = config();
+    const google = readConfig();
     if (!google) return;
     const connection: Doc<"connections"> | null = await ctx.runMutation(
       internal.google.claimSync,
@@ -584,7 +602,7 @@ export const sync = internalAction({
       await syncMail(ctx, google, token, connection);
       await syncCalendar(ctx, google, token, connection);
     } catch (error) {
-      failure = messageOf(error);
+      failure = googleMessage(error);
       console.warn("Google sync failed:", failure);
       if (error instanceof GoogleError && error.reconnect) {
         await ctx.runMutation(internal.google.markReconnect, { userId, error: failure });
@@ -624,7 +642,7 @@ export const activeUsers = internalQuery({
 export const syncAll = internalAction({
   args: {},
   handler: async (ctx) => {
-    if (!config()) return;
+    if (!readConfig()) return;
     let cursor: string | null = null;
     let index = 0;
     do {
@@ -657,8 +675,14 @@ export const claimDraft = internalMutation({
     if (draft.updatedAt > approvedAt) {
       throw new ConvexError("The draft changed after you were asked to approve it. Ask again.");
     }
-    const thread = owned(await ctx.db.get(draft.mailThreadId), userId, "Email thread");
-    await ctx.db.patch(draft._id, { status: "sending" });
+    const thread = draft.mailThreadId
+      ? owned(await ctx.db.get(draft.mailThreadId), userId, "Email thread")
+      : null;
+    const limit = await limiter.limit(ctx, "emailsPerDay", { key: userId });
+    if (!limit.ok) {
+      throw new ConvexError("You've sent a lot of email today. Try again tomorrow.");
+    }
+    await ctx.db.patch(draft._id, { status: "sending", sendingAt: Date.now() });
     return { draft, thread };
   },
 });
@@ -673,8 +697,12 @@ export const settleDraft = internalMutation({
     const draft = await ctx.db.get(draftId);
     if (!draft) return;
     const now = Date.now();
-    await ctx.db.patch(draftId, { status: outcome, ...(outcome === "sent" ? { sentAt: now } : {}) });
-    const thread = await ctx.db.get(draft.mailThreadId);
+    await ctx.db.patch(draftId, {
+      status: outcome,
+      sendingAt: undefined,
+      ...(outcome === "sent" ? { sentAt: now } : {}),
+    });
+    const thread = draft.mailThreadId ? await ctx.db.get(draft.mailThreadId) : null;
     if (outcome === "sent" && thread) {
       await ctx.db.patch(thread._id, {
         needsAttention: false,
@@ -694,21 +722,10 @@ export const sendDraft = internalAction({
     ctx,
     { userId, draftId, approvedAt },
   ): Promise<{ draftId: string; to: string; subject: string; sentAt: number }> => {
-    const google = requireConfig();
-    const connection: Doc<"connections"> | null = await ctx.runQuery(
-      internal.google.connectionFor,
-      { userId },
-    );
-    if (!connection) throw new ConvexError("Connect Google before sending email.");
-    // Refresh first: a failure here is safely before anything has been sent.
-    const token = await accessTokenFor(ctx, google, connection).catch(async (error: unknown) => {
-      if (error instanceof GoogleError && error.reconnect) {
-        await ctx.runMutation(internal.google.markReconnect, { userId, error: messageOf(error) });
-      }
-      throw new ConvexError(messageOf(error));
-    });
+    // Opened first: a failure here is safely before anything has been sent.
+    const { google, connection, token } = await openSession(ctx, userId);
     const { name }: { name: string } = await ctx.runQuery(internal.users.profile, { userId });
-    const { draft, thread }: { draft: Doc<"drafts">; thread: Doc<"mailThreads"> } =
+    const { draft, thread }: { draft: Doc<"drafts">; thread: Doc<"mailThreads"> | null } =
       await ctx.runMutation(internal.google.claimDraft, { userId, draftId, approvedAt });
 
     const settle = (outcome: "sent" | "draft" | "uncertain") =>
@@ -720,24 +737,25 @@ export const sendDraft = internalAction({
 
     let raw: string;
     try {
-      raw = buildReply({
+      raw = buildMessage({
         from: connection.email,
-        to: draft.to,
+        // A reply has exactly one recipient, whatever its address looks like.
+        to: thread ? [draft.to] : draft.to.split(", "),
         subject: draft.subject,
         body: draft.body,
         messageId: `<orbit-${draft._id}@${connection.email.split("@")[1]}>`,
-        inReplyTo: thread.lastMessageId,
-        references: thread.references,
+        inReplyTo: thread?.lastMessageId,
+        references: thread?.references,
       });
     } catch (error) {
       await settle("draft");
-      throw new ConvexError(messageOf(error));
+      throw new ConvexError(googleMessage(error));
     }
 
     try {
       await googleFetch(token, `${google.endpoints.gmail}/messages/send`, {
         method: "POST",
-        body: { raw, threadId: thread.externalId },
+        body: { raw, ...(thread ? { threadId: thread.externalId } : {}) },
       });
     } catch (error) {
       // A 4xx is a definite "no". A timeout or 5xx might have been delivered.
@@ -746,7 +764,7 @@ export const sendDraft = internalAction({
       await settle(refused ? "draft" : "uncertain");
       throw new ConvexError(
         refused
-          ? messageOf(error)
+          ? googleMessage(error)
           : "Gmail didn't confirm the send. Check your Sent folder before trying again.",
       );
     }
@@ -756,10 +774,10 @@ export const sendDraft = internalAction({
 });
 
 /**
- * Sends a reply from the inbox. Pressing Send is the approval, for the version
+ * Sends a draft from the inbox. Pressing Send is the approval, for the version
  * that was on screen: a draft that changed since then is refused.
  */
-export const sendReply = action({
+export const sendFromInbox = action({
   args: { draftId: v.id("drafts"), seenAt: v.number() },
   returns: v.null(),
   handler: async (ctx, { draftId, seenAt }) => {
@@ -767,5 +785,52 @@ export const sendReply = action({
     await ctx.runMutation(internal.inbox.authorizeSend, { userId, draftId });
     await ctx.runAction(internal.google.sendDraft, { userId, draftId, approvedAt: seenAt });
     return null;
+  },
+});
+
+// ---------------------------------------------------------------- attachments
+
+/** The stored thread, only if it is this person's and holds that message. */
+export const attachmentOwner = internalQuery({
+  args: { userId: v.id("users"), threadId: v.id("mailThreads"), messageId: v.string() },
+  handler: async (ctx, { userId, threadId, messageId }) => {
+    const thread = owned(await ctx.db.get(threadId), userId, "Email");
+    if (!thread.messages.some((message) => message.id === messageId)) {
+      throw new ConvexError("Attachment not found.");
+    }
+    return null;
+  },
+});
+
+/** Read from Gmail when asked for. Orbit never stores the files. */
+export const downloadAttachment = action({
+  args: { threadId: v.id("mailThreads"), messageId: v.string(), partId: v.string() },
+  returns: v.object({ name: v.string(), data: v.bytes() }),
+  handler: async (ctx, { threadId, messageId, partId }) => {
+    const userId = await requireUserId(ctx);
+    await ctx.runQuery(internal.google.attachmentOwner, { userId, threadId, messageId });
+    const { google, token } = await openSession(ctx, userId);
+    const base = `${google.endpoints.gmail}/messages/${encodeURIComponent(messageId)}`;
+    try {
+      // Gmail's attachment ids change between reads, so look this one up again.
+      const message = await googleFetch<GmailMessage>(token, `${base}?format=full`);
+      const file = findAttachment(message, partId);
+      if (!file) throw new ConvexError("This attachment is no longer in Gmail.");
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        throw new ConvexError("This file is too large to open here. Open the email in Gmail.");
+      }
+      const content = file.attachmentId
+        ? (
+            await googleFetch<{ data: string }>(
+              token,
+              `${base}/attachments/${encodeURIComponent(file.attachmentId)}`,
+            )
+          ).data
+        : (file.data ?? "");
+      return { name: file.name, data: base64UrlToBytes(content).buffer };
+    } catch (error) {
+      if (error instanceof ConvexError) throw error;
+      throw new ConvexError(googleMessage(error));
+    }
   },
 });

@@ -1,20 +1,21 @@
 "use client";
 
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useAction, useQuery } from "convex/react";
 import { Loader2 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { api } from "@/convex/_generated/api";
-import { authMessage, messageOf } from "@/lib/errors";
+import { messageOf } from "@/lib/errors";
 import { relativeTime } from "@/lib/format";
 import { useMe, useSignOut } from "./auth-gate";
 import { ConnectGoogleButton } from "./google-connect";
 import { PageHeader } from "./page-header";
 import { ProfileForm } from "./profile-form";
+import { DeleteCard, ExportCard, SignInCard } from "./settings/account-cards";
 import { useTheme } from "./theme-provider";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardHeader, Skeleton } from "./ui/card";
-import { Field, Notice } from "./ui/field";
+import { Notice } from "./ui/field";
 import { Modal } from "./ui/modal";
 
 function GoogleCard() {
@@ -49,7 +50,7 @@ function GoogleCard() {
           <>
             <p>
               {status.available
-                ? "Orbit reads your recent inbox and calendar, and sends only the replies you approve. You can disconnect at any time."
+                ? "Orbit reads your recent inbox and calendar, and sends only what you approve. You can disconnect at any time."
                 : "Google isn't set up on this Orbit server yet. Whoever runs it needs to add the Google keys first."}
             </p>
             {status.available && (
@@ -113,70 +114,6 @@ function GoogleCard() {
   );
 }
 
-function PasswordCard() {
-  const change = useMutation(api.auth.changePassword);
-  const [result, setResult] = useState<{ tone: "error" | "success"; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const values = Object.fromEntries(new FormData(form)) as Record<string, string>;
-    setBusy(true);
-    try {
-      const outcome = await change({
-        currentPassword: values.current,
-        newPassword: values.next,
-        signOutOtherSessions: true,
-      });
-      if (outcome.success) {
-        form.reset();
-        setResult({ tone: "success", text: "Password changed. Other devices were signed out." });
-      } else {
-        setResult({
-          tone: "error",
-          text:
-            outcome.userError.error === "INVALID_CREDENTIALS"
-              ? "Your current password isn't right."
-              : authMessage(outcome.userError),
-        });
-      }
-    } catch (cause) {
-      setResult({ tone: "error", text: messageOf(cause) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Card>
-      <CardHeader title="Password" />
-      <form onSubmit={save} className="mt-4 space-y-4">
-        <Field
-          label="Current password"
-          name="current"
-          type="password"
-          autoComplete="current-password"
-          required
-        />
-        <Field
-          label="New password"
-          name="next"
-          type="password"
-          autoComplete="new-password"
-          minLength={10}
-          required
-          hint="At least 10 characters."
-        />
-        {result && <Notice tone={result.tone}>{result.text}</Notice>}
-        <Button type="submit" disabled={busy}>
-          Change password
-        </Button>
-      </form>
-    </Card>
-  );
-}
-
 export function SettingsView() {
   const me = useMe();
   const { theme, setTheme } = useTheme();
@@ -198,7 +135,22 @@ export function SettingsView() {
               </ProfileForm>
             </div>
           </Card>
-          <PasswordCard />
+          <SignInCard />
+          <Card>
+            <CardHeader title="Appearance" />
+            <div className="mt-4 flex gap-2" role="group" aria-label="Theme">
+              {(["light", "dark"] as const).map((value) => (
+                <Button
+                  key={value}
+                  variant={theme === value ? "primary" : "secondary"}
+                  aria-pressed={theme === value}
+                  onClick={() => setTheme(value)}
+                >
+                  {value === "light" ? "Light" : "Dark"}
+                </Button>
+              ))}
+            </div>
+          </Card>
         </div>
         <div className="grid gap-3">
           <GoogleCard />
@@ -216,23 +168,8 @@ export function SettingsView() {
             <p className="mt-3 text-sm text-fog">
               {runtime?.kind === "llm"
                 ? "Orbit uses a language model, so you can ask in your own words. The emails and events a request needs are sent to that model."
-                : "This server has no language model yet, so Orbit understands a set of common requests: finding and summarizing email, drafting replies, your meetings and clashes, and follow-ups."}
+                : "This server has no language model yet, so Orbit understands a set of common requests: finding and summarizing email, writing emails and replies, your meetings and clashes, adding events, and follow-ups."}
             </p>
-          </Card>
-          <Card>
-            <CardHeader title="Appearance" />
-            <div className="mt-4 flex gap-2" role="group" aria-label="Theme">
-              {(["light", "dark"] as const).map((value) => (
-                <Button
-                  key={value}
-                  variant={theme === value ? "primary" : "secondary"}
-                  aria-pressed={theme === value}
-                  onClick={() => setTheme(value)}
-                >
-                  {value === "light" ? "Light" : "Dark"}
-                </Button>
-              ))}
-            </div>
           </Card>
           <Card>
             <CardHeader
@@ -241,6 +178,8 @@ export function SettingsView() {
               action={<Button onClick={signOut}>Sign out</Button>}
             />
           </Card>
+          <ExportCard />
+          <DeleteCard />
         </div>
       </div>
     </>

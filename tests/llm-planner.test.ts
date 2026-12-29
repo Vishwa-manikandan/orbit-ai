@@ -99,8 +99,8 @@ describe("llm planner (mocked provider)", () => {
     expect(body.temperature).toBe(0);
     // A bounded completion keeps gateway balances usable and output short.
     expect(body.max_tokens).toBe(1200);
-    // 9 executable tools + the askUser decision tool.
-    expect(body.tools).toHaveLength(10);
+    // 11 executable tools + the askUser decision tool.
+    expect(body.tools).toHaveLength(12);
     expect(
       body.tools.some((tool: { function: { name: string } }) => tool.function.name === "askUser"),
     ).toBe(true);

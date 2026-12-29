@@ -20,6 +20,8 @@ export const {
   completeSignUpWithEmailPassword,
   signInWithEmailPassword,
   changePassword,
+  startChangeEmail,
+  completeChangeEmail,
   startPasswordRecovery,
   checkPasswordRecovery,
   completePasswordRecovery,
@@ -38,7 +40,7 @@ export const {
   },
   urls: {
     signUp: `${site}/verify-email`,
-    changeEmail: `${site}/settings`,
+    changeEmail: `${site}/change-email`,
     recovery: `${site}/reset-password`,
   },
 }).attachUserCallbacks({ createUser: internal.users.create });

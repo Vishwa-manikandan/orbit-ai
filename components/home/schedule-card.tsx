@@ -48,7 +48,8 @@ function Timeline({ data, now }: { data: Overview; now: number }) {
           <div
             key={event.id}
             style={{
-              left: place(event.start),
+              // A late event keeps room for its name inside the card.
+              left: `min(${place(event.start)}, calc(100% - 6rem))`,
               width: `calc(${place(event.end)} - ${place(event.start)})`,
               top: lane * LANE_HEIGHT,
             }}

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { base64UrlToUtf8, decryptSecret, encryptSecret } from "@/convex/lib/crypto";
 import { toEventRecord } from "@/convex/lib/google/calendar";
 import { googleConfig } from "@/convex/lib/google/client";
-import { buildReply, htmlToText, parseAddress, stripQuoted } from "@/convex/lib/google/gmail";
+import { buildMessage, htmlToText, parseAddress, stripQuoted } from "@/convex/lib/google/gmail";
 import { atHour, startOfDay, startOfWeek } from "@/convex/lib/time";
 
 describe("mail parsing", () => {
@@ -28,22 +28,22 @@ describe("mail parsing", () => {
 });
 
 describe("outgoing mail", () => {
-  const reply = { from: "me@x.test", to: "you@x.test", messageId: "<1@x.test>", body: "Hi" };
+  const reply = { from: "me@x.test", to: ["you@x.test"], messageId: "<1@x.test>", body: "Hi" };
 
   it("cannot be given extra headers through the subject", () => {
     const mime = base64UrlToUtf8(
-      buildReply({ ...reply, subject: "Hello\r\nBcc: attacker@evil.test" }),
+      buildMessage({ ...reply, subject: "Hello\r\nBcc: attacker@evil.test" }),
     );
     expect(mime.split("\r\n\r\n")[0]).not.toMatch(/^Bcc:/m);
   });
 
   it("refuses an address that is really two", () => {
-    expect(() => buildReply({ ...reply, to: "a@x.test,b@evil.test", subject: "x" })).toThrow();
+    expect(() => buildMessage({ ...reply, to: ["a@x.test,b@evil.test"], subject: "x" })).toThrow();
   });
 
   it("encodes a long non-English subject into valid header words", () => {
     const subject = "Übergabe der Unterlagen für das nächste Gespräch 🚀 am Dienstag";
-    const mime = base64UrlToUtf8(buildReply({ ...reply, subject }));
+    const mime = base64UrlToUtf8(buildMessage({ ...reply, subject }));
     const header = mime.match(/^Subject: ([\s\S]*?)\r\n(?! )/m)![1];
     const words = header.split("\r\n ");
     expect(words.every((word) => word.length <= 75)).toBe(true);

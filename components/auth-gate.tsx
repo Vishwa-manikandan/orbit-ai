@@ -91,12 +91,15 @@ export function SignedIn({
     if (isLoading) return;
     if (!isAuthenticated) {
       router.replace(
-        pathname === "/" ? "/sign-in" : `/sign-in?next=${encodeURIComponent(pathname)}`,
+        pathname === "/home" ? "/sign-in" : `/sign-in?next=${encodeURIComponent(pathname)}`,
       );
+    } else if (me === null) {
+      // The account was deleted, here or on another device.
+      setLeaving(true);
     } else if (needsSetup) {
       router.replace("/welcome");
     }
-  }, [isAuthenticated, isLoading, needsSetup, pathname, router]);
+  }, [isAuthenticated, isLoading, me, needsSetup, pathname, router]);
 
   if (leaving || !isAuthenticated || !me || needsSetup) return <Splash />;
   return (
@@ -130,6 +133,6 @@ export function SignedOut({ children }: { children: ReactNode }) {
 
 /** Only a path on this site: `?next=` must not become an open redirect. */
 export function nextPath(search = window.location.search): string {
-  const next = new URLSearchParams(search).get("next") ?? "/";
-  return /^\/[a-z-]*(\/[a-z-]+)*$/.test(next) ? next : "/";
+  const next = new URLSearchParams(search).get("next") ?? "/home";
+  return /^\/[a-z-]*(\/[a-z-]+)*$/.test(next) ? next : "/home";
 }

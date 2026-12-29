@@ -178,6 +178,18 @@ export function createMemoryPort(seed: MemoryState = makeState()): WorkspacePort
       state.drafts.push(draft);
       return draft;
     },
+    async composeEmail({ to, subject, body }) {
+      const draft: Draft = {
+        id: `draft_${state.drafts.length + 1}`,
+        to,
+        subject,
+        body,
+        status: "draft",
+        createdAt: NOW,
+      };
+      state.drafts.push(draft);
+      return draft;
+    },
     async getDraft(id) {
       return state.drafts.find((draft) => draft.id === id) ?? null;
     },
@@ -214,6 +226,12 @@ export function createMemoryPort(seed: MemoryState = makeState()): WorkspacePort
     },
     async getEvent(id) {
       return state.events.find((event) => event.id === id) ?? null;
+    },
+    async createEvent({ title, start, end, location, guests }) {
+      const id = `event_${state.events.length + 1}`;
+      const attendees = guests.map((email) => ({ name: email, email }));
+      state.events.push({ id, title, start, end, location, attendees, description: "" });
+      return { id, title, start, end, inGoogle: true };
     },
     async createFollowUp({ title, dueAt, source }) {
       const task: FollowUp = {

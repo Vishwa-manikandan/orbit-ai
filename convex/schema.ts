@@ -29,12 +29,43 @@ export const planStep = v.object({
   rationale: v.string(),
 });
 
+export const mailMessage = v.object({
+  /** Gmail's id, needed to fetch an attachment. */
+  id: v.optional(v.string()),
+  from: v.string(),
+  body: v.string(),
+  sentAt: v.number(),
+  attachments: v.optional(
+    v.array(v.object({ partId: v.string(), name: v.string(), size: v.number() })),
+  ),
+});
+
+/** What Orbit keeps of a Google Calendar event. */
+export const calendarEventFields = {
+  externalId: v.string(),
+  title: v.string(),
+  start: v.number(),
+  end: v.number(),
+  allDay: v.boolean(),
+  location: v.string(),
+  attendees: v.array(v.object({ name: v.string(), email: v.string() })),
+  description: v.string(),
+  /** Someone else's event that you were invited to can't be changed here. */
+  editable: v.optional(v.boolean()),
+  /** One day of a repeating event. */
+  recurring: v.optional(v.boolean()),
+  /** Opens the event in Google Calendar. */
+  link: v.optional(v.string()),
+};
+
 export default defineSchema({
   users: defineTable({
     /** Unset until onboarding is finished. */
     name: v.optional(v.string()),
     timeZone: v.optional(v.string()),
     onboardedAt: v.optional(v.number()),
+    /** Set when the account is being deleted. Nobody can use it from then on. */
+    deletedAt: v.optional(v.number()),
   }),
 
   /** A connected Google account. Tokens are AES-GCM encrypted, bound to the user. */
@@ -79,8 +110,7 @@ export default defineSchema({
     archivedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
-  })
-.index("by_user", ["userId", "updatedAt"]),
+  }).index("by_user", ["userId", "updatedAt"]),
 
   messages: defineTable({
     threadId: v.id("threads"),
@@ -114,10 +144,13 @@ export default defineSchema({
     /** Set by cancelRun; the running action notices and stops. */
     cancelRequested: v.optional(v.boolean()),
     createdAt: v.number(),
+    /** When an approval let the run continue, which can be days after it began. */
+    resumedAt: v.optional(v.number()),
     completedAt: v.optional(v.number()),
   })
     .index("by_thread", ["threadId", "createdAt"])
-    .index("by_user", ["userId", "createdAt"]),
+    .index("by_user", ["userId", "createdAt"])
+    .index("by_status", ["status", "createdAt"]),
 
   executions: defineTable({
     userId: v.id("users"),
@@ -179,24 +212,25 @@ export default defineSchema({
     needsAttention: v.boolean(),
     labels: v.array(v.string()),
     receivedAt: v.number(),
+    /** You said this needs no answer. Newer mail makes it count again. */
+    handledAt: v.optional(v.number()),
     lastMessageId: v.optional(v.string()),
     references: v.optional(v.string()),
     /** Oldest first. */
-    messages: v.array(
-      v.object({
-        from: v.string(),
-        body: v.string(),
-        sentAt: v.number(),
-      }),
-    ),
+    messages: v.array(mailMessage),
   })
     .index("by_user", ["userId", "receivedAt"])
+    .index("by_user_created", ["userId"])
     .index("by_external", ["userId", "externalId"]),
 
   drafts: defineTable({
     userId: v.id("users"),
-    mailThreadId: v.id("mailThreads"),
-    /** Fixed when the draft is made, so new mail can't redirect an approved reply. */
+    /** Unset for a new email that answers nothing. */
+    mailThreadId: v.optional(v.id("mailThreads")),
+    /**
+     * Fixed when a reply is made, so new mail can't redirect an approved one.
+     * A new email can hold several addresses, separated by ", ".
+     */
     to: v.string(),
     subject: v.string(),
     body: v.string(),
@@ -213,25 +247,23 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
     sentAt: v.optional(v.number()),
+    sendingAt: v.optional(v.number()),
     runId: v.optional(v.id("agentRuns")),
   })
     .index("by_user_status", ["userId", "status", "createdAt"])
+    .index("by_user_thread", ["userId", "mailThreadId"])
+    .index("by_status", ["status", "sendingAt"])
     .index("by_mail_thread", ["mailThreadId"]),
 
   calendarEvents: defineTable({
     userId: v.id("users"),
     source: v.union(v.literal("google"), v.literal("orbit")),
+    ...calendarEventFields,
     externalId: v.optional(v.string()),
-    title: v.string(),
-    start: v.number(),
-    end: v.number(),
-    allDay: v.boolean(),
-    location: v.string(),
-    attendees: v.array(v.object({ name: v.string(), email: v.string() })),
-    description: v.string(),
     agenda: v.optional(v.array(v.string())),
   })
     .index("by_user", ["userId", "start"])
+    .index("by_source", ["userId", "source"])
     .index("by_external", ["userId", "externalId"]),
 
   tasks: defineTable({

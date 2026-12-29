@@ -38,7 +38,7 @@ import { Modal } from "./ui/modal";
 type NavItem = { href: string; label: string; icon: LucideIcon };
 
 const nav: NavItem[] = [
-  { href: "/", label: "Home", icon: LayoutGrid },
+  { href: "/home", label: "Home", icon: LayoutGrid },
   { href: "/chat", label: "Chat", icon: MessageCircle },
   { href: "/inbox", label: "Inbox", icon: Mail },
   { href: "/calendar", label: "Calendar", icon: CalendarDays },
@@ -158,7 +158,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             aria-label="Main"
             className="hidden w-[76px] shrink-0 flex-col items-center py-4 lg:flex"
           >
-            <Link href="/" aria-label="Orbit home" className="rounded-2xl">
+            <Link href="/home" aria-label="Orbit home" className="rounded-2xl">
               <OrbitMark />
             </Link>
             <ul className="mt-6 flex flex-col gap-2">

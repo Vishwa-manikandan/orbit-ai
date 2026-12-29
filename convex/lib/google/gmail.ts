@@ -1,13 +1,15 @@
+import { isEmailAddress } from "../email";
 import { base64UrlToUtf8, utf8ToBase64Url } from "../crypto";
 
 /** Pure translation between Gmail's API shapes and Orbit's. No I/O here. */
 
 type Header = { name: string; value: string };
 type Part = {
+  partId?: string;
   mimeType?: string;
   filename?: string;
   headers?: Header[];
-  body?: { data?: string };
+  body?: { data?: string; size?: number; attachmentId?: string };
   parts?: Part[];
 };
 export type GmailMessage = {
@@ -35,7 +37,13 @@ export type MailRecord = {
   /** Threading headers for the reply. */
   lastMessageId?: string;
   references?: string;
-  messages: { from: string; body: string; sentAt: number }[];
+  messages: {
+    id: string;
+    from: string;
+    body: string;
+    sentAt: number;
+    attachments?: { partId: string; name: string; size: number }[];
+  }[];
 };
 
 const MAX_MESSAGES = 10;
@@ -83,6 +91,27 @@ export function htmlToText(html: string): string {
     .replace(/ *\n */g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+function fileParts(part: Part | undefined): Part[] {
+  if (!part) return [];
+  return [...(part.filename && part.partId ? [part] : []), ...(part.parts ?? []).flatMap(fileParts)];
+}
+
+/** Path separators and control characters have no place in a file name. */
+function fileName(part: Part): string {
+  return (part.filename ?? "").replace(/[\u0000-\u001f\u202a-\u202e/\\]+/g, "_").slice(0, 200) || "file";
+}
+
+export function findAttachment(message: GmailMessage, partId: string) {
+  const part = fileParts(message.payload).find((item) => item.partId === partId);
+  if (!part) return null;
+  return {
+    name: fileName(part),
+    size: part.body?.size ?? 0,
+    attachmentId: part.body?.attachmentId,
+    data: part.body?.data,
+  };
 }
 
 function findPart(part: Part | undefined, mimeType: string): string | null {
@@ -175,11 +204,24 @@ export function toMailRecord(thread: GmailThread, accountEmail: string): MailRec
     receivedAt: Number(last.internalDate ?? 0),
     lastMessageId: header(counterpart, "Message-ID") || undefined,
     references: header(counterpart, "References") || undefined,
-    messages: messages.slice(-MAX_MESSAGES).map((message) => ({
-      from: parseAddress(header(message, "From")).name,
-      body: messageBody(message),
-      sentAt: Number(message.internalDate ?? 0),
-    })),
+    messages: messages.slice(-MAX_MESSAGES).map((message) => {
+      const files = fileParts(message.payload).slice(0, 20);
+      return {
+        id: message.id,
+        from: parseAddress(header(message, "From")).name,
+        body: messageBody(message),
+        sentAt: Number(message.internalDate ?? 0),
+        ...(files.length
+          ? {
+              attachments: files.map((part) => ({
+                partId: part.partId!,
+                name: fileName(part),
+                size: part.body?.size ?? 0,
+              })),
+            }
+          : {}),
+      };
+    }),
   };
 }
 
@@ -209,21 +251,21 @@ function encodeHeader(value: string): string {
   return words.map((word) => `=?UTF-8?B?${base64(word)}?=`).join("\r\n ");
 }
 
-export function buildReply(input: {
+export function buildMessage(input: {
   from: string;
-  to: string;
+  to: string[];
   subject: string;
   body: string;
   messageId: string;
   inReplyTo?: string;
   references?: string;
 }): string {
-  if (!/^[^\s<>,;"@]+@[^\s<>,;"@]+$/.test(input.to)) {
+  if (input.to.length === 0 || !input.to.every(isEmailAddress)) {
     throw new Error("The recipient address is not valid, so nothing was sent.");
   }
   const lines = [
     `From: ${headerSafe(input.from)}`,
-    `To: ${input.to}`,
+    `To: ${input.to.join(", ")}`,
     `Subject: ${encodeHeader(input.subject)}`,
     `Message-ID: ${headerSafe(input.messageId)}`,
     ...(input.inReplyTo

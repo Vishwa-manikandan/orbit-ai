@@ -1,4 +1,5 @@
 import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { owned, requireUserId } from "./lib/authz";
@@ -96,7 +97,19 @@ export const decide = mutation({
       createdAt: now,
     });
 
-    if (decision === "approved") return { status: decision };
+    if (decision === "approved") {
+      // The server carries on by itself: closing the tab must not lose an approval.
+      // Marked as running here, so a crash is noticed and cleaned up like any other.
+      await ctx.db.patch(approval.runId, {
+        status: "running",
+        activity: "Running the approved action…",
+        resumedAt: now,
+      });
+      await ctx.scheduler.runAfter(0, internal.orchestrator.resumeApproved, {
+        runId: approval.runId,
+      });
+      return { status: decision };
+    }
 
     await ctx.db.patch(approval.executionId, {
       status: "rejected",

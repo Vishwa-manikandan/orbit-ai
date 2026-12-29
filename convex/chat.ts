@@ -54,6 +54,7 @@ export const getThread = query({
         approvals: {
           id: string;
           title: string;
+          tool: string;
           detail: string;
           status: "pending" | "approved" | "rejected";
           requestedAt: number;
@@ -110,6 +111,7 @@ export const getThread = query({
         approvals: approvals.map((approval) => ({
           id: approval._id,
           title: approval.title,
+          tool: approval.tool,
           detail: approval.detail,
           status: approval.status,
           requestedAt: approval.requestedAt,

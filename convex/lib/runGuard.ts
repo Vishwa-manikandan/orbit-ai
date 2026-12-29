@@ -14,13 +14,17 @@ export const STALE_RUN_MS = 15 * 60 * 1000;
 export type RunSummary = {
   status: string;
   createdAt: number;
+  /** Set when an approval let it continue, possibly long after it was created. */
+  resumedAt?: number;
 };
+
+const startedAt = (run: RunSummary) => run.resumedAt ?? run.createdAt;
 
 export function isActiveRun(run: RunSummary, now: number): boolean {
   // A pending approval waits for a human, so age never expires it: the decision
   // must be made before the conversation moves on.
   if (run.status === "awaiting_approval") return true;
-  return run.status === "running" && now - run.createdAt <= STALE_RUN_MS;
+  return run.status === "running" && now - startedAt(run) <= STALE_RUN_MS;
 }
 
 /**
@@ -28,7 +32,7 @@ export function isActiveRun(run: RunSummary, now: number): boolean {
  * otherwise block its conversation forever. It is reaped on the next request.
  */
 export function isStaleRun(run: RunSummary, now: number): boolean {
-  return run.status === "running" && now - run.createdAt > STALE_RUN_MS;
+  return run.status === "running" && now - startedAt(run) > STALE_RUN_MS;
 }
 
 export function duplicateSubmissionMessage(status: string): string {

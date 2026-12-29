@@ -106,7 +106,6 @@ export function ChatMessage({
               approval={{
                 ...approval,
                 id: approval.id as Id<"approvals">,
-                runId: entry.run.id as Id<"agentRuns">,
               }}
               onSendAgain={busy ? undefined : onSendAgain}
               className="mt-3 max-w-[620px]"

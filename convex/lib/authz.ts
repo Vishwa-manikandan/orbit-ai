@@ -8,9 +8,16 @@ import type { ActionCtx, MutationCtx, QueryCtx } from "../_generated/server";
 // query and mutation form.
 type AuthCtx = Parameters<typeof getAuthUserId>[0];
 
-/** The signed-in user, or null. Use it only where signed out is a normal answer. */
-export async function currentUserId(ctx: QueryCtx): Promise<Id<"users"> | null> {
-  return getAuthUserId(ctx as AuthCtx);
+/**
+ * The signed-in user, or null. Use it only where signed out is a normal answer.
+ * A session token lives a little longer than a deleted account, so the account
+ * itself is checked too.
+ */
+export async function currentUserId(ctx: QueryCtx | MutationCtx): Promise<Id<"users"> | null> {
+  const userId = await getAuthUserId(ctx as AuthCtx);
+  if (!userId) return null;
+  const user = await ctx.db.get(userId);
+  return user && !user.deletedAt ? userId : null;
 }
 
 /**
@@ -20,7 +27,8 @@ export async function currentUserId(ctx: QueryCtx): Promise<Id<"users"> | null> 
 export async function requireUserId(
   ctx: QueryCtx | MutationCtx | ActionCtx,
 ): Promise<Id<"users">> {
-  const userId = await getAuthUserId(ctx as AuthCtx);
+  // Actions have no database access; the functions they call check again.
+  const userId = "db" in ctx ? await currentUserId(ctx) : await getAuthUserId(ctx as unknown as AuthCtx);
   if (!userId) throw new ConvexError(SIGNED_OUT);
   return userId;
 }

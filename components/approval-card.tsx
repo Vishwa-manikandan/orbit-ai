@@ -1,6 +1,6 @@
 "use client";
 
-import { Loader2, Mail } from "lucide-react";
+import { CalendarPlus, Loader2, Mail } from "lucide-react";
 import type { Id } from "@/convex/_generated/dataModel";
 import { relativeTime } from "@/lib/format";
 import { useDecide } from "@/lib/use-decide";
@@ -10,20 +10,25 @@ import { StatusBadge } from "./ui/status";
 
 export type ApprovalLike = {
   id: Id<"approvals">;
-  runId: Id<"agentRuns">;
   title: string;
+  tool: string;
   detail: string;
   status: "pending" | "approved" | "rejected";
   requestedAt: number;
   decidedAt?: number;
 };
 
+export function ApprovalIcon({ tool }: { tool: string }) {
+  const Icon = tool.startsWith("calendar.") ? CalendarPlus : Mail;
+  return <Icon className="size-4.5" strokeWidth={2} />;
+}
+
 function Message({ text }: { text: string }) {
   return (
     <div
       tabIndex={0}
       role="region"
-      aria-label="The full message"
+      aria-label="The full details"
       className="scrollbar-thin max-h-72 overflow-y-auto rounded-2xl bg-panel-2 px-4 py-3 text-sm leading-6 whitespace-pre-wrap text-fog"
     >
       {text}
@@ -38,11 +43,12 @@ export function ApprovalCard({
 }: {
   approval: ApprovalLike;
   className?: string;
-  /** Asks for the same send again after it was declined. */
+  /** Asks for the same thing again after it was declined. */
   onSendAgain?: (() => void) | null;
 }) {
   const { submit, busy, error } = useDecide(approval);
   const pending = approval.status === "pending";
+  const isEvent = approval.tool.startsWith("calendar.");
 
   return (
     <article
@@ -51,7 +57,7 @@ export function ApprovalCard({
     >
       <div className="flex items-center gap-3">
         <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#e6c65c] to-[#a87a12] text-white">
-          <Mail className="size-4.5" strokeWidth={2} />
+          <ApprovalIcon tool={approval.tool} />
         </span>
         <div className="min-w-0 flex-1">
           <h3 className="text-[15px] font-medium">{approval.title}</h3>
@@ -70,7 +76,7 @@ export function ApprovalCard({
         ) : (
           <details>
             <summary className="cursor-pointer text-[13px] text-muted hover:text-text">
-              Show the message
+              Show the details
             </summary>
             <div className="mt-2">
               <Message text={approval.detail} />
@@ -93,13 +99,15 @@ export function ApprovalCard({
             disabled={busy !== null}
           >
             {busy === "approved" && <Loader2 className="size-4 animate-spin" />}
-            Approve and send
+            {isEvent ? "Approve and add" : "Approve and send"}
           </Button>
           <Button onClick={() => void submit("rejected")} disabled={busy !== null}>
             {busy === "rejected" && <Loader2 className="size-4 animate-spin" />}
             Decline
           </Button>
-          <span className="text-[13px] text-muted">It goes out as soon as you approve.</span>
+          <span className="text-[13px] text-muted">
+            {isEvent ? "It's added as soon as you approve." : "It goes out as soon as you approve."}
+          </span>
         </div>
       )}
       {approval.status === "rejected" && onSendAgain && (

@@ -22,7 +22,7 @@ export function PageHeader({
   return (
     <header className="mb-5 flex shrink-0 flex-wrap items-start justify-between gap-x-6 gap-y-3">
       <div className="min-w-0 flex-1 basis-56">
-        {kicker && <p className="text-[13px] text-muted">{kicker}</p>}
+        {kicker && <p className="truncate text-[13px] text-muted">{kicker}</p>}
         <h1 className="text-[28px] leading-9 font-light tracking-[-0.035em] sm:text-[38px] sm:leading-[46px]">
           {title}
         </h1>

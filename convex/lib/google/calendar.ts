@@ -9,6 +9,10 @@ export type GoogleEvent = {
   description?: string;
   location?: string;
   hangoutLink?: string;
+  htmlLink?: string;
+  recurringEventId?: string;
+  guestsCanModify?: boolean;
+  organizer?: { self?: boolean };
   start?: GoogleTime;
   end?: GoogleTime;
   attendees?: {
@@ -29,6 +33,9 @@ export type EventRecord = {
   location: string;
   attendees: { name: string; email: string }[];
   description: string;
+  editable: boolean;
+  recurring: boolean;
+  link?: string;
 };
 
 function toTimestamp(value: GoogleTime | undefined, timeZone: string): number | null {
@@ -62,5 +69,51 @@ export function toEventRecord(event: GoogleEvent, timeZone: string): EventRecord
       .slice(0, 30)
       .map((person) => ({ name: person.displayName || person.email!, email: person.email! })),
     description: htmlToText(event.description ?? "").slice(0, 2_000),
+    editable: event.organizer?.self === true || event.guestsCanModify === true,
+    recurring: Boolean(event.recurringEventId),
+    ...(event.htmlLink?.startsWith("https://") ? { link: event.htmlLink } : {}),
+  };
+}
+
+/** Keeps what Google knows about guests who stay, such as whether they accepted. */
+function withGuests(current: NonNullable<GoogleEvent["attendees"]>, guests: string[]) {
+  const same = (a: string | undefined, b: string) => a?.toLowerCase() === b;
+  return [
+    ...current.filter(
+      (person) =>
+        person.self || person.resource || guests.some((email) => same(person.email, email)),
+    ),
+    ...guests
+      .filter((email) => !current.some((person) => same(person.email, email)))
+      .map((email) => ({ email })),
+  ];
+}
+
+/** The body for creating or changing an event. Null clears the other form of a time. */
+export function toGoogleEvent(
+  event: {
+    title: string;
+    start: number;
+    end: number;
+    allDay: boolean;
+    location: string;
+    description?: string;
+    guests?: string[];
+  },
+  timeZone: string,
+  current: GoogleEvent["attendees"] = [],
+) {
+  const day = (ts: number) => new Intl.DateTimeFormat("en-CA", { timeZone }).format(ts);
+  const time = (ts: number) =>
+    event.allDay
+      ? { date: day(ts), dateTime: null, timeZone: null }
+      : { dateTime: new Date(ts).toISOString(), timeZone, date: null };
+  return {
+    summary: event.title,
+    location: event.location,
+    start: time(event.start),
+    end: time(event.end),
+    ...(event.description === undefined ? {} : { description: event.description }),
+    ...(event.guests ? { attendees: withGuests(current, event.guests) } : {}),
   };
 }

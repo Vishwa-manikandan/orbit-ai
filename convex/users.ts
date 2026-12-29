@@ -24,7 +24,7 @@ export const me = query({
     const userId = await currentUserId(ctx);
     if (!userId) return null;
     const user = await ctx.db.get(userId);
-    if (!user) throw new ConvexError("Your account could not be found.");
+    if (!user) return null;
     const email: string | null = await ctx.runQuery(
       components.authEmail.verifiedEmails.getPrimaryEmail,
       { userId },

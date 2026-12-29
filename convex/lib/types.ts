@@ -21,7 +21,8 @@ export type MailThread = {
 
 export type Draft = {
   id: string;
-  threadId: string;
+  /** Unset for a new email that answers nothing. */
+  threadId?: string;
   to: string;
   subject: string;
   body: string;
@@ -79,6 +80,17 @@ export interface WorkspacePort {
   sendDraft(id: string): Promise<SendReceipt>;
   listEvents(input: { days: number; now: number }): Promise<CalendarEvent[]>;
   getEvent(id: string): Promise<Nullable<CalendarEvent>>;
+  /** Saves a new email as a draft. Throws when an address is wrong. */
+  composeEmail(input: { to: string; subject: string; body: string }): Promise<Draft>;
+  /** Adds an event, in Google Calendar when it is connected, and invites the guests. */
+  createEvent(input: {
+    title: string;
+    start: number;
+    end: number;
+    allDay: boolean;
+    location: string;
+    guests: string[];
+  }): Promise<{ id: string; title: string; start: number; end: number; inGoogle: boolean }>;
   createFollowUp(input: { title: string; dueAt?: number; source?: string }): Promise<FollowUp>;
   listFollowUps(): Promise<FollowUp[]>;
 }

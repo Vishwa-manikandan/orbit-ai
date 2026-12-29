@@ -43,6 +43,13 @@ export function formatLength(ms: number): string {
   return rest ? `${hours} h ${rest} min` : `${hours} h`;
 }
 
+/** "640 B", "12 KB", "3.4 MB". */
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function initials(name: string): string {
   return name
     .trim()
@@ -78,6 +85,16 @@ export function dayName(ts: number, now: number, timeZone: string): string {
 /** The value a date input shows for an instant, on the user's calendar. */
 export function toDateInput(ts: number, timeZone: string): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date(ts));
+}
+
+/** The value a time input shows for an instant: "09:30". */
+export function toTimeInput(ts: number, timeZone: string): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(ts));
 }
 
 /** The instant a date input (and optional time input) means in the user's zone. */
