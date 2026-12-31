@@ -2,7 +2,13 @@
 
 ![Orbit AI — Meet on Friday? → Friday at 10 is open → Approve the invitation](docs/motion/workflow.svg)
 
+**TypeScript · Next.js · React · Convex · Zod · Vitest · Playwright**
+
 Orbit is a personal assistant for email, calendar and follow-ups. It reads your Gmail and Google Calendar, tells you what needs you today, writes replies and new emails, and keeps your calendar. Orbit sends an email or adds an event only after you approve it.
+
+**[What happens if you approve an email twice?](ENGINEERING_DECISIONS.md)** · [Run locally](#run-it-on-your-computer) · [Browser tests](#tests) · [CI runs](https://github.com/Vishwa-manikandan/orbit-ai/actions/workflows/ci.yml)
+
+[Walk through a double click, a stale draft and an interrupted send](ENGINEERING_DECISIONS.md#try-three-cases) with no Google account.
 
 Every account is separate, every number on screen comes from the person's own data, and every step Orbit takes is recorded.
 
@@ -13,8 +19,6 @@ Every account is separate, every number on screen comes from the person's own da
 | ![Approvals](screenshots/approvals.png) | ![Inbox](screenshots/inbox.png) |
 
 ![Orbit on a phone](screenshots/phone.png)
-
-**Built with** Next.js 16, React 19, TypeScript, Convex, Tailwind CSS 4, Zod, Vitest and Playwright.
 
 ## What people can do
 
