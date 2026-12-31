@@ -6,6 +6,8 @@
 
 Orbit is a personal assistant for email, calendar and follow-ups. It reads your Gmail and Google Calendar, tells you what needs you today, writes replies and new emails, and keeps your calendar. Orbit sends an email or adds an event only after you approve it.
 
+**[Try the interactive simulation ↗](https://vishwa-agent-demos.funnycurio512.chatgpt.site/#orbit)** — Check a calendar conflict, edit an invitation and test a duplicate approval. No Google account or real invitations.
+
 **[What happens if you approve an email twice?](ENGINEERING_DECISIONS.md)** · [Run locally](#run-it-on-your-computer) · [Browser tests](#tests) · [CI runs](https://github.com/Vishwa-manikandan/orbit-ai/actions/workflows/ci.yml)
 
 [Walk through a double click, a stale draft and an interrupted send](ENGINEERING_DECISIONS.md#try-three-cases) with no Google account.
