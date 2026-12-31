@@ -1,5 +1,7 @@
 # Orbit AI
 
+![Orbit AI — Meet on Friday? → Friday at 10 is open → Approve the invitation](docs/motion/workflow.svg)
+
 Orbit is a personal assistant for email, calendar and follow-ups. It reads your Gmail and Google Calendar, tells you what needs you today, writes replies and new emails, and keeps your calendar. Orbit sends an email or adds an event only after you approve it.
 
 Every account is separate, every number on screen comes from the person's own data, and every step Orbit takes is recorded.
